@@ -1,0 +1,488 @@
+namespace blood_swift_mt
+
+/// Maximum permitted wire size of a single SWIFT FIN message (`64 KiB`).
+pub const MAX_FIN_BYTES: u64 = 65_536
+
+/// Maximum permitted Block 4 tagged fields in a single FIN message.
+pub const MAX_BLOCK4_FIELDS: u64 = 512
+
+/// Maximum permitted sub-tags inside Block 3 (User Header).
+pub const MAX_BLOCK3_TAGS: u64 = 64
+
+/// Maximum permitted sub-tags inside Block 5 (Trailer).
+pub const MAX_BLOCK5_TAGS: u64 = 32
+
+/// Maximum permitted decimal minor-unit exponent (`10^6`).
+pub const MAX_DECIMAL_EXPONENT: u8 = 6u8
+
+/// Recoverable SWIFT FIN framing, field, amount, message, and conservation errors.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Truncated
+    MaxBytesExceeded
+    InvalidBlock
+    UnbalancedBraces
+    InvalidBlock1
+    InvalidBlock2
+    InvalidBlock3
+    InvalidBlock4
+    InvalidBlock5
+    InvalidTag
+    InvalidLtAddress
+    InvalidUetr
+    InvalidCurrency
+    InvalidAmount
+    InvalidDate
+    MissingRequiredField
+    DuplicateField
+    InvalidField
+    UnsupportedMessageType
+    BalanceMismatch
+    Overflow
+}
+
+/// Block 1 Application Identifier (`F` = FIN, `A` = GPA, `L` = GPA Login).
+@derive(Copy, Eq, Hash, Show)
+pub enum AppId {
+    Fin
+    Gpa
+    Login
+}
+
+/// Returns the single-byte wire code for `AppId`.
+pub fn AppId.wire_byte(a: AppId) -> u8 {
+    match a {
+        .Fin => 'F'
+        .Gpa => 'A'
+        .Login => 'L'
+    }
+}
+
+/// Parses a Block 1 Application Identifier byte (`'F'`, `'A'`, or `'L'`).
+pub fn AppId.parse_byte(ch: u8) -> AppId fails { Error } {
+    if ch == 'F' {
+        AppId.Fin
+    } else if ch == 'A' {
+        AppId.Gpa
+    } else if ch == 'L' {
+        AppId.Login
+    } else {
+        fail Error.InvalidBlock1
+    }
+}
+
+/// Block 2 Message Priority (`S` = System, `U` = Urgent, `N` = Normal).
+@derive(Copy, Eq, Hash, Show)
+pub enum Priority {
+    System
+    Urgent
+    Normal
+}
+
+/// Returns the single-byte wire code for `Priority`.
+pub fn Priority.wire_byte(p: Priority) -> u8 {
+    match p {
+        .System => 'S'
+        .Urgent => 'U'
+        .Normal => 'N'
+    }
+}
+
+/// Parses a Block 2 priority byte (`'S'`, `'U'`, or `'N'`).
+pub fn Priority.parse_byte(ch: u8) -> Priority fails { Error } {
+    if ch == 'S' {
+        Priority.System
+    } else if ch == 'U' {
+        Priority.Urgent
+    } else if ch == 'N' {
+        Priority.Normal
+    } else {
+        fail Error.InvalidBlock2
+    }
+}
+
+/// SWIFT FIN Block 1 (Basic Header): `{1:F01BANKBEBBAXXX0001000001}`.
+@derive(Eq, Show)
+pub struct Block1 {
+    pub app_id: AppId
+    pub service_id: str
+    pub lt_address: str
+    pub session_number: str
+    pub sequence_number: str
+}
+
+/// SWIFT FIN Block 2 Input (Application Header sent to SWIFT): `{2:I103BANKDEFFXXXXN}`.
+@derive(Eq, Show)
+pub struct Block2Input {
+    pub msg_type: str
+    pub receiver_lt: str
+    pub priority: Priority
+    pub delivery_monitoring: Option<str>
+    pub obsolescence_period: Option<str>
+}
+
+/// SWIFT FIN Block 2 Output (Application Header received from SWIFT): `{2:O1031200...N}`.
+@derive(Eq, Show)
+pub struct Block2Output {
+    pub msg_type: str
+    pub input_time: str
+    pub mir: str
+    pub output_date: str
+    pub output_time: str
+    pub priority: Priority
+}
+
+/// SWIFT FIN Block 2 (Application Header), Input (`I`) or Output (`O`).
+@derive(Eq, Show)
+pub enum Block2 {
+    Input(Block2Input)
+    Output(Block2Output)
+}
+
+/// Returns the 3-digit MT message type (e.g. `"103"`, `"940"`, `"950"`) from Block 2.
+pub fn Block2.msg_type(b2: Block2) -> str {
+    match b2 {
+        .Input(inp) => inp.msg_type.clone()
+        .Output(out) => out.msg_type.clone()
+    }
+}
+
+/// A `{TAG:VALUE}` sub-tag inside Block 3 or Block 5.
+@derive(Eq, Show)
+pub struct SubTag {
+    pub tag: str
+    pub value: str
+}
+
+/// SWIFT FIN Block 3 (User Header): `{3:{108:MUR}{111:001}{121:uuid}}`.
+@derive(Eq, Show)
+pub struct Block3 {
+    pub tags: Vec<SubTag>
+}
+
+/// Looks up a Block 3 sub-tag value by tag key (e.g. `"108"`, `"111"`, `"119"`, `"121"`).
+pub fn Block3.get(b3: Block3, tag: str) -> Option<str> {
+    for i in 0..b3.tags.len() {
+        if b3.tags[i].tag == tag {
+            return .Some(b3.tags[i].value.clone())
+        }
+    }
+    .None
+}
+
+/// Returns Block 3 `{108:MUR}` (Message User Reference) if present.
+pub fn Block3.mur(b3: Block3) -> Option<str> {
+    b3.get("108")
+}
+
+/// Returns Block 3 `{111:service_type}` (SWIFT gpi Service Type Identifier) if present.
+pub fn Block3.service_type(b3: Block3) -> Option<str> {
+    b3.get("111")
+}
+
+/// Returns Block 3 `{119:validation_flag}` (e.g. `"STP"`) if present.
+pub fn Block3.validation_flag(b3: Block3) -> Option<str> {
+    b3.get("119")
+}
+
+/// Returns Block 3 `{121:UETR}` (RFC 4122 UUIDv4 End-to-End Transaction Reference) if present.
+pub fn Block3.uetr(b3: Block3) -> Option<str> {
+    b3.get("121")
+}
+
+/// A single `:NN:` or `:NNa:` field inside Block 4 (multi-line values joined with `\n`).
+@derive(Eq, Show)
+pub struct TagField {
+    pub tag: str
+    pub value: str
+}
+
+/// SWIFT FIN Block 4 (Text Block): `{4:\r\n:tag:value...\r\n-}`.
+@derive(Eq, Show)
+pub struct Block4 {
+    pub fields: Vec<TagField>
+}
+
+/// Returns the first Block 4 field value matching `tag`, if present.
+pub fn Block4.first_field(b4: Block4, tag: str) -> Option<str> {
+    for i in 0..b4.fields.len() {
+        if b4.fields[i].tag == tag {
+            return .Some(b4.fields[i].value.clone())
+        }
+    }
+    .None
+}
+
+/// Returns all Block 4 field values matching `tag` in wire order.
+pub fn Block4.fields_with_tag(b4: Block4, tag: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..b4.fields.len() {
+        if b4.fields[i].tag == tag {
+            out.push(b4.fields[i].value.clone())
+        }
+    }
+    out
+}
+
+/// SWIFT FIN Block 5 (Trailer): `{5:{CHK:...}{MAC:...}{PDE:...}{TNG:}}`.
+@derive(Eq, Show)
+pub struct Block5 {
+    pub tags: Vec<SubTag>
+}
+
+/// Looks up a Block 5 sub-tag value by tag key (e.g. `"CHK"`, `"MAC"`, `"PDE"`, `"TNG"`).
+pub fn Block5.get(b5: Block5, tag: str) -> Option<str> {
+    for i in 0..b5.tags.len() {
+        if b5.tags[i].tag == tag {
+            return .Some(b5.tags[i].value.clone())
+        }
+    }
+    .None
+}
+
+/// Parsed SWIFT FIN envelope containing Blocks 1–5.
+@derive(Eq, Show)
+pub struct FinMessage {
+    pub block1: Block1
+    pub block2: Block2
+    pub block3: Option<Block3>
+    pub block4: Block4
+    pub block5: Option<Block5>
+}
+
+/// MT103 `:23B:` Bank Operation Code.
+@derive(Copy, Eq, Hash, Show)
+pub enum BankOperationCode {
+    Cred
+    Crts
+    Spay
+    Spri
+    Sstd
+}
+
+/// Returns the canonical 4-character SWIFT `:23B:` code.
+pub fn BankOperationCode.wire_code(c: BankOperationCode) -> str {
+    match c {
+        .Cred => "CRED"
+        .Crts => "CRTS"
+        .Spay => "SPAY"
+        .Spri => "SPRI"
+        .Sstd => "SSTD"
+    }
+}
+
+/// Parses an MT103 `:23B:` Bank Operation Code.
+pub fn BankOperationCode.parse(s: str) -> BankOperationCode fails { Error } {
+    if s == "CRED" {
+        BankOperationCode.Cred
+    } else if s == "CRTS" {
+        BankOperationCode.Crts
+    } else if s == "SPAY" {
+        BankOperationCode.Spay
+    } else if s == "SPRI" {
+        BankOperationCode.Spri
+    } else if s == "SSTD" {
+        BankOperationCode.Sstd
+    } else {
+        fail Error.InvalidField
+    }
+}
+
+/// MT103 `:71A:` Details of Charges (`BEN`, `OUR`, `SHA`).
+@derive(Copy, Eq, Hash, Show)
+pub enum ChargeDetails {
+    Ben
+    Our
+    Sha
+}
+
+/// Returns the canonical 3-character SWIFT `:71A:` code.
+pub fn ChargeDetails.wire_code(c: ChargeDetails) -> str {
+    match c {
+        .Ben => "BEN"
+        .Our => "OUR"
+        .Sha => "SHA"
+    }
+}
+
+/// Parses an MT103 `:71A:` Details of Charges value (`BEN`, `OUR`, `SHA`).
+pub fn ChargeDetails.parse(s: str) -> ChargeDetails fails { Error } {
+    if s == "BEN" {
+        ChargeDetails.Ben
+    } else if s == "OUR" {
+        ChargeDetails.Our
+    } else if s == "SHA" {
+        ChargeDetails.Sha
+    } else {
+        fail Error.InvalidField
+    }
+}
+
+/// Maps SWIFT `:71A:` charge code to ISO 20022 CBPR+ `ChrgBr` (`DEBT`, `CRED`, `SHAR`).
+pub fn ChargeDetails.to_pacs008_code(c: ChargeDetails) -> str {
+    match c {
+        .Our => "DEBT"
+        .Ben => "CRED"
+        .Sha => "SHAR"
+    }
+}
+
+/// Party field option tag variant (`50A`/`59A`, `50K`/`59`, `50F`/`59F`).
+@derive(Copy, Eq, Hash, Show)
+pub enum PartyOption {
+    OptionA
+    OptionK
+    OptionF
+}
+
+/// Structured ordering (`:50K:`/`:50A:`/`:50F:`) or beneficiary (`:59:`/`:59A:`/`:59F:`) customer.
+@derive(Eq, Show)
+pub struct Party {
+    pub option: PartyOption
+    pub account: Option<str>
+    pub bic: Option<str>
+    pub lines: Vec<str>
+}
+
+/// Extracts the primary display name from a `Party` (stripping `1/` prefix for Option F).
+pub fn Party.primary_name(p: Party) -> Option<str> {
+    if p.lines.len() == 0 {
+        return .None
+    }
+    let first: str = p.lines[0].clone()
+    match p.option {
+        .OptionF => {
+            let b: [u8] = first
+            if b.len() > 2 && b[0] == '1' && b[1] == '/' {
+                .Some(first[2..].clone())
+            } else {
+                .Some(first)
+            }
+        }
+        .OptionA | .OptionK => .Some(first)
+    }
+}
+
+/// Exact integer currency + minor-unit amount (zero floats).
+@derive(Eq, Show)
+pub struct CurrencyAmount {
+    pub currency: str
+    pub amount_minor: u64
+    pub minor_exponent: u8
+}
+
+/// Typed SWIFT MT103 (Single Customer Credit Transfer).
+@derive(Eq, Show)
+pub struct Mt103 {
+    pub block1: Block1
+    pub block2: Block2
+    pub block3: Option<Block3>
+    pub block5: Option<Block5>
+    pub transaction_ref: str
+    pub bank_operation_code: BankOperationCode
+    pub value_date: str
+    pub settlement_amount: CurrencyAmount
+    pub instructed_amount: Option<CurrencyAmount>
+    pub ordering_customer: Party
+    pub beneficiary_customer: Party
+    pub remittance_info: Option<str>
+    pub charge_details: ChargeDetails
+}
+
+/// Statement balance sign (`C` = Credit / positive, `D` = Debit / negative).
+@derive(Copy, Eq, Hash, Show)
+pub enum BalanceMark {
+    Credit
+    Debit
+}
+
+/// Returns the single-byte wire code (`'C'` or `'D'`).
+pub fn BalanceMark.wire_byte(m: BalanceMark) -> u8 {
+    match m {
+        .Credit => 'C'
+        .Debit => 'D'
+    }
+}
+
+/// Statement `:61:` Debit/Credit indicator (`C`, `D`, `RC`, `RD`).
+@derive(Copy, Eq, Hash, Show)
+pub enum DebitCreditMark {
+    Credit
+    Debit
+    ReversalCredit
+    ReversalDebit
+}
+
+/// Returns the canonical wire code (`"C"`, `"D"`, `"RC"`, or `"RD"`).
+pub fn DebitCreditMark.wire_code(m: DebitCreditMark) -> str {
+    match m {
+        .Credit => "C"
+        .Debit => "D"
+        .ReversalCredit => "RC"
+        .ReversalDebit => "RD"
+    }
+}
+
+/// Opening (`:60F:`/`:60M:`) or Closing (`:62F:`/`:62M:`) balance in an MT940/MT950 statement.
+@derive(Eq, Show)
+pub struct Balance {
+    pub is_intermediate: bool
+    pub mark: BalanceMark
+    pub date: str
+    pub amount: CurrencyAmount
+}
+
+/// A single `:61:` statement line plus optional `:86:` narrative.
+@derive(Eq, Show)
+pub struct StatementLine {
+    pub value_date: str
+    pub entry_date: Option<str>
+    pub mark: DebitCreditMark
+    pub funds_code: Option<str>
+    pub amount_minor: u64
+    pub txn_type: str
+    pub customer_ref: str
+    pub bank_ref: Option<str>
+    pub supplementary_details: Option<str>
+    pub narrative: Option<str>
+}
+
+/// Statement message variant (`MT940` Customer Statement or `MT950` Statement Message).
+@derive(Copy, Eq, Hash, Show)
+pub enum StatementKind {
+    Mt940
+    Mt950
+}
+
+/// Typed SWIFT MT940 / MT950 statement with verified balance conservation.
+@derive(Eq, Show)
+pub struct Mt940Statement {
+    pub kind: StatementKind
+    pub block1: Block1
+    pub block2: Block2
+    pub block3: Option<Block3>
+    pub block5: Option<Block5>
+    pub transaction_ref: str
+    pub account_id: str
+    pub statement_number: str
+    pub opening_balance: Balance
+    pub lines: Vec<StatementLine>
+    pub closing_balance: Balance
+}
+
+/// Deterministic CBPR+ projection from an MT103 message into ISO 20022 `pacs.008` fields.
+@derive(Eq, Show)
+pub struct Mt103ToPacs008 {
+    pub msg_id: str
+    pub end_to_end_id: str
+    pub uetr: Option<str>
+    pub settlement_date: str
+    pub currency: str
+    pub amount_minor: u64
+    pub charge_bearer: str
+    pub debtor_bic: str
+    pub creditor_bic: str
+    pub debtor_name: Option<str>
+    pub creditor_name: Option<str>
+    pub remittance_info: Option<str>
+}

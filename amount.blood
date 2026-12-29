@@ -1,0 +1,332 @@
+namespace blood_swift_mt
+
+priv fn is_digit(ch: u8) -> bool {
+    ch >= '0' && ch <= '9'
+}
+
+priv fn is_upper(ch: u8) -> bool {
+    ch >= 'A' && ch <= 'Z'
+}
+
+priv fn is_upper_alnum(ch: u8) -> bool {
+    is_upper(ch) || is_digit(ch)
+}
+
+priv fn is_upper_hex(ch: u8) -> bool {
+    is_digit(ch) || (ch >= 'A' && ch <= 'F')
+}
+
+priv fn is_lower_hex(ch: u8) -> bool {
+    is_digit(ch) || (ch >= 'a' && ch <= 'f')
+}
+
+priv fn is_printable_swift(ch: u8) -> bool {
+    ch >= 0x20u8 && ch <= 0x7Eu8 && ch != '{' && ch != '}'
+}
+
+priv fn parse_digits_u64(b: [u8], start: u64, len: u64) -> u64 fails { Error } {
+    let acc: u64 = 0
+    for i in 0..len {
+        let ch: u8 = b[start + i]
+        if !is_digit(ch) {
+            fail Error.InvalidField
+        }
+        acc = acc * 10 + (ch - '0').to_u64()
+    }
+    acc
+}
+
+/// Returns the ISO 4217 minor-unit decimal exponent (`0`, `2`, or `3`) for supported currencies.
+/// Rejects unknown or non-3-letter currency codes with `Error.InvalidCurrency`.
+pub fn currency_exponent(ccy: str) -> u8 fails { Error } {
+    match ccy {
+        "JPY" | "KRW" | "VND" | "CLP" | "ISK" | "PYG" | "UGX" | "RWF" | "XOF" | "XAF" => 0u8
+        "KWD" | "BHD" | "OMR" | "JOD" | "TND" | "LYD" | "IQD" => 3u8
+        "USD" | "EUR" | "GBP" | "AUD" | "CAD" | "CHF" | "SGD" | "HKD" | "NZD" | "SEK"
+            | "NOK" | "DKK" | "ZAR" | "CNY" | "INR" | "BRL" | "MXN" | "PLN" | "CZK" | "HUF"
+            | "TRY" | "AED" | "SAR" | "ILS" | "THB" | "MYR" | "PHP" | "IDR" | "TWD" | "QAR"
+            | "EGP" | "NGN" | "KES" | "COP" | "PEN" | "RON" | "BGN" | "ARS" => 2u8
+        _ => fail Error.InvalidCurrency
+    }
+}
+
+/// Parses a SWIFT comma-decimal amount string (e.g. `"1234,50"`, `"1000,"`, `"0,05"`)
+/// with an explicit minor-unit exponent (`0..=6`) into exact `u64` minor units.
+///
+/// Rejects `.`, missing `,`, empty integer part, leading/trailing spaces, signs,
+/// excess fractional digits beyond `minor_exponent`, and `u64` overflow.
+pub fn parse_swift_amount(text: str, minor_exponent: u8) -> u64 fails { Error } {
+    let b: [u8] = text
+    parse_swift_amount_bytes(b, minor_exponent)?
+}
+
+/// Parses a SWIFT comma-decimal byte slice with explicit `minor_exponent` into exact `u64` minor units.
+pub fn parse_swift_amount_bytes(b: [u8], minor_exponent: u8) -> u64 fails { Error } {
+    if minor_exponent > MAX_DECIMAL_EXPONENT || b.len() < 2 {
+        fail Error.InvalidAmount
+    }
+    let val: u64 = 0
+    let seen_comma: bool = false
+    let int_digits: u64 = 0
+    let frac_digits: u8 = 0u8
+
+    for i in 0..b.len() {
+        let ch: u8 = b[i]
+        if ch == ',' {
+            if seen_comma || int_digits == 0 {
+                fail Error.InvalidAmount
+            }
+            seen_comma = true
+        } else if is_digit(ch) {
+            if seen_comma {
+                if frac_digits >= minor_exponent {
+                    fail Error.InvalidAmount
+                }
+                frac_digits += 1u8
+            } else {
+                int_digits += 1
+            }
+            let mul: u64 = val.checked_mul(10) catch { _ => fail Error.Overflow }
+            val = mul.checked_add((ch - '0').to_u64()) catch { _ => fail Error.Overflow }
+        } else {
+            fail Error.InvalidAmount
+        }
+    }
+
+    if !seen_comma {
+        fail Error.InvalidAmount
+    }
+
+    let pad: u8 = minor_exponent - frac_digits
+    for _ in 0..pad.to_u64() {
+        val = val.checked_mul(10) catch { _ => fail Error.Overflow }
+    }
+    val
+}
+
+/// Writes an exact integer minor-unit amount in canonical SWIFT comma-decimal notation
+/// (e.g. `123450` with exp `2` → `"1234,50"`, `10000` with exp `0` → `"10000,"`).
+pub fn write_swift_amount(mut out: std.bytes.Bytes, amount_minor: u64, minor_exponent: u8) fails { Error } {
+    if minor_exponent > MAX_DECIMAL_EXPONENT {
+        fail Error.InvalidAmount
+    }
+    let digits: [u8; 20] = [0u8; 20]
+    let count: u64 = 0
+    if amount_minor == 0 {
+        digits[0] = '0'
+        count = 1
+    } else {
+        let rem: u64 = amount_minor
+        while rem != 0 {
+            digits[count] = (rem % 10).to_u8() + '0'
+            count += 1
+            rem /= 10
+        }
+    }
+
+    let exp: u64 = minor_exponent.to_u64()
+    if exp == 0 {
+        for i in 0..count {
+            out.push_byte(digits[count - 1 - i])
+        }
+        out.push_byte(',')
+    } else if count <= exp {
+        out.push_byte('0')
+        out.push_byte(',')
+        let zeros: u64 = exp - count
+        for _ in 0..zeros {
+            out.push_byte('0')
+        }
+        for i in 0..count {
+            out.push_byte(digits[count - 1 - i])
+        }
+    } else {
+        let int_len: u64 = count - exp
+        for i in 0..int_len {
+            out.push_byte(digits[count - 1 - i])
+        }
+        out.push_byte(',')
+        for j in 0..exp {
+            out.push_byte(digits[exp - 1 - j])
+        }
+    }
+}
+
+/// Formats an exact integer minor-unit amount into SWIFT comma-decimal notation.
+pub fn format_swift_amount(amount_minor: u64, minor_exponent: u8) -> str fails { Error } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24)
+    write_swift_amount(mut out, amount_minor, minor_exponent)?
+    out.to_str() ?? "0,"
+}
+
+/// Validates an 8- or 11-character ISO 9362 BIC (`[A-Z0-9]{4}[A-Z]{2}[A-Z0-9]{2}([A-Z0-9]{3})?`).
+pub fn validate_bic(bic: str) fails { Error } {
+    let b: [u8] = bic
+    validate_bic_bytes(b)?
+}
+
+priv fn validate_bic_bytes(b: [u8]) fails { Error } {
+    if b.len() != 8 && b.len() != 11 {
+        fail Error.InvalidLtAddress
+    }
+    for i in 0..4 {
+        if !is_upper_alnum(b[i]) {
+            fail Error.InvalidLtAddress
+        }
+    }
+    if !is_upper(b[4]) || !is_upper(b[5]) {
+        fail Error.InvalidLtAddress
+    }
+    for i in 6..b.len() {
+        if !is_upper_alnum(b[i]) {
+            fail Error.InvalidLtAddress
+        }
+    }
+}
+
+/// Validates a 12-character SWIFT Logical Terminal (LT) address:
+/// 8-char BIC (`[A-Z0-9]{4}[A-Z]{2}[A-Z0-9]{2}`) + 1-char LT (`[A-Z0-9]`) + 3-char branch (`[A-Z0-9]{3}`).
+pub fn validate_lt_address(lt: str) fails { Error } {
+    let b: [u8] = lt
+    validate_lt_address_bytes(b)?
+}
+
+priv fn validate_lt_address_bytes(b: [u8]) fails { Error } {
+    if b.len() != 12 {
+        fail Error.InvalidLtAddress
+    }
+    validate_bic_bytes(b[0..8])?
+    for i in 8..12 {
+        if !is_upper_alnum(b[i]) {
+            fail Error.InvalidLtAddress
+        }
+    }
+}
+
+/// Converts a validated 12-character SWIFT LT address (e.g. `"CHASUS33AXXX"`) to its 11-character BIC (`"CHASUS33XXX"`).
+pub fn lt_to_bic11(lt: str) -> str fails { Error } {
+    validate_lt_address(lt)?
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(11)
+    let b: [u8] = lt
+    for i in 0..8 {
+        out.push_byte(b[i])
+    }
+    for i in 9..12 {
+        out.push_byte(b[i])
+    }
+    out.to_str() ?? ""
+}
+
+/// Strictly validates a SWIFT Block 3 `{121:UETR}` as lowercase RFC 4122 UUID version 4 (`8-4-4-4-12`).
+pub fn validate_uetr(uetr: str) fails { Error } {
+    let b: [u8] = uetr
+    validate_uetr_bytes(b)?
+}
+
+priv fn validate_uetr_bytes(b: [u8]) fails { Error } {
+    if b.len() != 36 {
+        fail Error.InvalidUetr
+    }
+    for i in 0..36 {
+        let ch: u8 = b[i]
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if ch != '-' {
+                fail Error.InvalidUetr
+            }
+        } else if i == 14 {
+            if ch != '4' {
+                fail Error.InvalidUetr
+            }
+        } else if i == 19 {
+            if ch != '8' && ch != '9' && ch != 'a' && ch != 'b' {
+                fail Error.InvalidUetr
+            }
+        } else if !is_lower_hex(ch) {
+            fail Error.InvalidUetr
+        }
+    }
+}
+
+priv fn days_in_month_1980_2079(year: u64, month: u64) -> u64 {
+    match month {
+        2 => if year % 4 == 0 { 29 } else { 28 }
+        4 | 6 | 9 | 11 => 30
+        _ => 31
+    }
+}
+
+priv fn parse_yymmdd_parts(b: [u8]) -> (u64, u64, u64) fails { Error } {
+    if b.len() != 6 {
+        fail Error.InvalidDate
+    }
+    let yy: u64 = parse_digits_u64(b, 0, 2) catch { _ => fail Error.InvalidDate }
+    let mm: u64 = parse_digits_u64(b, 2, 2) catch { _ => fail Error.InvalidDate }
+    let dd: u64 = parse_digits_u64(b, 4, 2) catch { _ => fail Error.InvalidDate }
+    if mm < 1 || mm > 12 {
+        fail Error.InvalidDate
+    }
+    let year: u64 = if yy <= 79 { 2000 + yy } else { 1900 + yy }
+    let max_d: u64 = days_in_month_1980_2079(year, mm)
+    if dd < 1 || dd > max_d {
+        fail Error.InvalidDate
+    }
+    (year, mm, dd)
+}
+
+/// Validates a 6-digit SWIFT `YYMMDD` calendar date (pivot: `00..=79 → 20YY`, `80..=99 → 19YY`).
+pub fn validate_yymmdd(date: str) fails { Error } {
+    let b: [u8] = date
+    let _ = parse_yymmdd_parts(b)?
+}
+
+/// Converts a validated SWIFT `YYMMDD` date to ISO 8601 `YYYY-MM-DD` (SWIFT century pivot `00..=79 → 20YY`, `80..=99 → 19YY`).
+pub fn yymmdd_to_iso_date(date: str) -> str fails { Error } {
+    let b: [u8] = date
+    let (year, mm, dd) = parse_yymmdd_parts(b)?
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(10)
+    out.push_byte((year / 1000).to_u8() + '0')
+    out.push_byte(((year / 100) % 10).to_u8() + '0')
+    out.push_byte(((year / 10) % 10).to_u8() + '0')
+    out.push_byte((year % 10).to_u8() + '0')
+    out.push_byte('-')
+    out.push_byte((mm / 10).to_u8() + '0')
+    out.push_byte((mm % 10).to_u8() + '0')
+    out.push_byte('-')
+    out.push_byte((dd / 10).to_u8() + '0')
+    out.push_byte((dd % 10).to_u8() + '0')
+    out.to_str() ?? ""
+}
+
+/// Validates a 4-digit SWIFT `MMDD` entry date.
+pub fn validate_mmdd(mmdd: str) fails { Error } {
+    let b: [u8] = mmdd
+    if b.len() != 4 {
+        fail Error.InvalidDate
+    }
+    let mm: u64 = parse_digits_u64(b, 0, 2) catch { _ => fail Error.InvalidDate }
+    let dd: u64 = parse_digits_u64(b, 2, 2) catch { _ => fail Error.InvalidDate }
+    if mm < 1 || mm > 12 {
+        fail Error.InvalidDate
+    }
+    let max_d: u64 = days_in_month_1980_2079(2000, mm)
+    if dd < 1 || dd > max_d {
+        fail Error.InvalidDate
+    }
+}
+
+/// Validates a 4-digit SWIFT `HHMM` time (`0000..=2359`).
+pub fn validate_hhmm(hhmm: str) fails { Error } {
+    let b: [u8] = hhmm
+    validate_hhmm_bytes(b)?
+}
+
+priv fn validate_hhmm_bytes(b: [u8]) fails { Error } {
+    if b.len() != 4 {
+        fail Error.InvalidBlock2
+    }
+    let hh: u64 = parse_digits_u64(b, 0, 2) catch { _ => fail Error.InvalidBlock2 }
+    let mm: u64 = parse_digits_u64(b, 2, 2) catch { _ => fail Error.InvalidBlock2 }
+    if hh > 23 || mm > 59 {
+        fail Error.InvalidBlock2
+    }
+}

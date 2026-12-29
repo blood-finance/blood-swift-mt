@@ -1,0 +1,630 @@
+namespace blood_swift_mt
+
+priv fn slice_str(b: [u8], err: Error) -> str fails { Error } {
+    std.text.from_utf8_slice(b) ?? fail err
+}
+
+priv fn validate_all_digits(b: [u8], err: Error) fails { Error } {
+    for i in 0..b.len() {
+        if !is_digit(b[i]) {
+            fail err
+        }
+    }
+}
+
+priv fn validate_all_upper_hex(b: [u8], err: Error) fails { Error } {
+    for i in 0..b.len() {
+        if !is_upper_hex(b[i]) {
+            fail err
+        }
+    }
+}
+
+priv fn validate_printable_bytes(b: [u8], err: Error) fails { Error } {
+    for i in 0..b.len() {
+        if !is_printable_swift(b[i]) {
+            fail err
+        }
+    }
+}
+
+priv fn validate_fixed_digits(s: str, expected_len: u64, err: Error) fails { Error } {
+    let b: [u8] = s
+    if b.len() != expected_len {
+        fail err
+    }
+    validate_all_digits(b, err)?
+}
+
+priv fn validate_service_id(s: str) fails { Error } {
+    if s != "01" && s != "21" {
+        fail Error.InvalidBlock1
+    }
+}
+
+priv fn validate_delivery_monitoring(s: str) fails { Error } {
+    if s != "1" && s != "2" && s != "3" {
+        fail Error.InvalidBlock2
+    }
+}
+
+priv fn validate_mir(mir: str) fails { Error } {
+    let b: [u8] = mir
+    if b.len() != 28 {
+        fail Error.InvalidBlock2
+    }
+    let _ = parse_yymmdd_parts(b[0..6]) catch { _ => fail Error.InvalidBlock2 }
+    validate_lt_address_bytes(b[6..18])?
+    validate_all_digits(b[18..28], Error.InvalidBlock2)?
+}
+
+priv fn scan_block(wire: [u8], pos: u64) -> (u8, u64, u64, u64) fails { Error } {
+    if pos >= wire.len() {
+        fail Error.Truncated
+    }
+    if wire[pos] == '}' {
+        fail Error.UnbalancedBraces
+    }
+    if wire[pos] != '{' {
+        fail Error.InvalidBlock
+    }
+    if pos + 3 >= wire.len() {
+        fail Error.Truncated
+    }
+    let block_id: u8 = wire[pos + 1]
+    if block_id < '1' || block_id > '5' || wire[pos + 2] != ':' {
+        fail Error.InvalidBlock
+    }
+    let allow_nested: bool = block_id == '3' || block_id == '5'
+    let depth: u64 = 1
+    let i: u64 = pos + 3
+    while i < wire.len() {
+        let ch: u8 = wire[i]
+        if ch == '{' {
+            if !allow_nested {
+                fail Error.UnbalancedBraces
+            }
+            depth += 1
+            if depth > 2 {
+                fail Error.UnbalancedBraces
+            }
+        } else if ch == '}' {
+            depth -= 1
+            if depth == 0 {
+                return (block_id, pos + 3, i, i + 1)
+            }
+        }
+        i += 1
+    }
+    fail Error.Truncated
+}
+
+priv fn parse_block1_bytes(body: [u8]) -> Block1 fails { Error } {
+    if body.len() != 25 {
+        fail Error.InvalidBlock1
+    }
+    let app_id: AppId = AppId.parse_byte(body[0])?
+    let service_id: str = slice_str(body[1..3], Error.InvalidBlock1)?
+    validate_service_id(service_id)?
+    validate_lt_address_bytes(body[3..15])?
+    let lt_address: str = slice_str(body[3..15], Error.InvalidBlock1)?
+    let session_number: str = slice_str(body[15..19], Error.InvalidBlock1)?
+    validate_fixed_digits(session_number, 4, Error.InvalidBlock1)?
+    let sequence_number: str = slice_str(body[19..25], Error.InvalidBlock1)?
+    validate_fixed_digits(sequence_number, 6, Error.InvalidBlock1)?
+    Block1 {
+        app_id,
+        service_id,
+        lt_address,
+        session_number,
+        sequence_number,
+    }
+}
+
+priv fn parse_block2_bytes(body: [u8]) -> Block2 fails { Error } {
+    if body.len() == 0 {
+        fail Error.InvalidBlock2
+    }
+    let dir: u8 = body[0]
+    if dir == 'I' {
+        if body.len() != 17 && body.len() != 18 && body.len() != 21 {
+            fail Error.InvalidBlock2
+        }
+        let msg_type: str = slice_str(body[1..4], Error.InvalidBlock2)?
+        validate_fixed_digits(msg_type, 3, Error.InvalidBlock2)?
+        validate_lt_address_bytes(body[4..16])?
+        let receiver_lt: str = slice_str(body[4..16], Error.InvalidBlock2)?
+        let priority: Priority = Priority.parse_byte(body[16])?
+        let delivery_monitoring: Option<str> = if body.len() >= 18 {
+            let dm: str = slice_str(body[17..18], Error.InvalidBlock2)?
+            validate_delivery_monitoring(dm)?
+            .Some(dm)
+        } else {
+            .None
+        }
+        let obsolescence_period: Option<str> = if body.len() == 21 {
+            let obs: str = slice_str(body[18..21], Error.InvalidBlock2)?
+            validate_fixed_digits(obs, 3, Error.InvalidBlock2)?
+            .Some(obs)
+        } else {
+            .None
+        }
+        Block2.Input(Block2Input {
+            msg_type,
+            receiver_lt,
+            priority,
+            delivery_monitoring,
+            obsolescence_period,
+        })
+    } else if dir == 'O' {
+        if body.len() != 47 {
+            fail Error.InvalidBlock2
+        }
+        let msg_type: str = slice_str(body[1..4], Error.InvalidBlock2)?
+        validate_fixed_digits(msg_type, 3, Error.InvalidBlock2)?
+        let input_time: str = slice_str(body[4..8], Error.InvalidBlock2)?
+        validate_hhmm(input_time)?
+        let mir: str = slice_str(body[8..36], Error.InvalidBlock2)?
+        validate_mir(mir)?
+        let output_date: str = slice_str(body[36..42], Error.InvalidBlock2)?
+        validate_yymmdd(output_date) catch { _ => fail Error.InvalidBlock2 }
+        let output_time: str = slice_str(body[42..46], Error.InvalidBlock2)?
+        validate_hhmm(output_time)?
+        let priority: Priority = Priority.parse_byte(body[46])?
+        Block2.Output(Block2Output {
+            msg_type,
+            input_time,
+            mir,
+            output_date,
+            output_time,
+            priority,
+        })
+    } else {
+        fail Error.InvalidBlock2
+    }
+}
+
+priv fn parse_subtag_list(body: [u8], max_tags: u64, err: Error) -> Vec<SubTag> fails { Error } {
+    if body.len() == 0 {
+        fail err
+    }
+    let tags: Vec<SubTag> = []
+    let pos: u64 = 0
+    while pos < body.len() {
+        if tags.len() >= max_tags {
+            fail err
+        }
+        if body[pos] != '{' {
+            fail err
+        }
+        let colon: u64 = body.len()
+        let close: u64 = body.len()
+        let i: u64 = pos + 1
+        while i < body.len() {
+            let ch: u8 = body[i]
+            if ch == ':' && colon == body.len() {
+                colon = i
+            } else if ch == '}' {
+                close = i
+                break
+            }
+            i += 1
+        }
+        if colon == body.len() || close == body.len() {
+            fail err
+        }
+        let tag_str: str = slice_str(body[pos + 1..colon], err)?
+        let val_str: str = slice_str(body[colon + 1..close], err)?
+        for j in 0..tags.len() {
+            if tags[j].tag == tag_str {
+                fail Error.DuplicateField
+            }
+        }
+        tags.push(SubTag { tag: tag_str, value: val_str })
+        pos = close + 1
+    }
+    tags
+}
+
+priv fn validate_block3_tag(tag: str, value: str) fails { Error } {
+    validate_fixed_digits(tag, 3, Error.InvalidBlock3)?
+    let vb: [u8] = value
+    if vb.len() == 0 {
+        fail Error.InvalidBlock3
+    }
+    validate_printable_bytes(vb, Error.InvalidBlock3)?
+    if tag == "121" {
+        validate_uetr_bytes(vb)?
+    } else if tag == "108" {
+        if vb.len() > 16 {
+            fail Error.InvalidBlock3
+        }
+    } else if tag == "111" {
+        validate_fixed_digits(value, 3, Error.InvalidBlock3)?
+    } else if tag == "119" {
+        if vb.len() > 8 {
+            fail Error.InvalidBlock3
+        }
+        for i in 0..vb.len() {
+            if !is_upper_alnum(vb[i]) {
+                fail Error.InvalidBlock3
+            }
+        }
+    }
+}
+
+priv fn parse_block3_bytes(body: [u8]) -> Block3 fails { Error } {
+    let tags: Vec<SubTag> = parse_subtag_list(body, MAX_BLOCK3_TAGS, Error.InvalidBlock3)?
+    for i in 0..tags.len() {
+        validate_block3_tag(tags[i].tag, tags[i].value)?
+    }
+    Block3 { tags }
+}
+
+priv fn validate_block5_tag(tag: str, value: str) fails { Error } {
+    let tb: [u8] = tag
+    if tb.len() != 3 {
+        fail Error.InvalidBlock5
+    }
+    for i in 0..3 {
+        if !is_upper(tb[i]) {
+            fail Error.InvalidBlock5
+        }
+    }
+    let vb: [u8] = value
+    validate_printable_bytes(vb, Error.InvalidBlock5)?
+    if tag == "CHK" {
+        if vb.len() != 12 {
+            fail Error.InvalidBlock5
+        }
+        validate_all_upper_hex(vb, Error.InvalidBlock5)?
+    } else if tag == "MAC" {
+        if vb.len() != 8 {
+            fail Error.InvalidBlock5
+        }
+        validate_all_upper_hex(vb, Error.InvalidBlock5)?
+    }
+}
+
+priv fn parse_block5_bytes(body: [u8]) -> Block5 fails { Error } {
+    let tags: Vec<SubTag> = parse_subtag_list(body, MAX_BLOCK5_TAGS, Error.InvalidBlock5)?
+    for i in 0..tags.len() {
+        validate_block5_tag(tags[i].tag, tags[i].value)?
+    }
+    Block5 { tags }
+}
+
+/// Validates a SWIFT Block 4 tag string (`NN` or `NNa`, e.g. `"20"`, `"32A"`, `"50K"`, `"61"`).
+pub fn validate_block4_tag(tag: str) fails { Error } {
+    let b: [u8] = tag
+    if b.len() != 2 && b.len() != 3 {
+        fail Error.InvalidTag
+    }
+    if !is_digit(b[0]) || !is_digit(b[1]) {
+        fail Error.InvalidTag
+    }
+    if b.len() == 3 && !is_upper(b[2]) {
+        fail Error.InvalidTag
+    }
+}
+
+priv fn parse_tag_prefix(line: [u8]) -> (str, u64) fails { Error } {
+    // Line begins with ':'. Find the closing ':' at offset 3 (:NN:) or 4 (:NNa:).
+    let close: u64 = if line.len() >= 4 && line[3] == ':' {
+        3
+    } else if line.len() >= 5 && line[4] == ':' {
+        4
+    } else {
+        fail Error.InvalidTag
+    }
+    let tag: str = slice_str(line[1..close], Error.InvalidTag)?
+    validate_block4_tag(tag)?
+    let val_off: u64 = close + 1
+    if val_off == line.len() {
+        fail Error.InvalidBlock4
+    }
+    (tag, val_off)
+}
+
+priv fn parse_block4_bytes(body: [u8]) -> Block4 fails { Error } {
+    // Block 4 MUST begin with `\r\n` or `\n` and end with `\r\n-` or `\n-`.
+    let start: u64 = if body.len() >= 2 && body[0] == '\r' && body[1] == '\n' {
+        2
+    } else if body.len() >= 1 && body[0] == '\n' {
+        1
+    } else {
+        fail Error.InvalidBlock4
+    }
+
+    if body.len() <= start + 1 || body[body.len() - 1] != '-' {
+        fail Error.InvalidBlock4
+    }
+    let end: u64 = if body.len() >= start + 3
+        && body[body.len() - 3] == '\r'
+        && body[body.len() - 2] == '\n'
+    {
+        body.len() - 3
+    } else if body[body.len() - 2] == '\n' {
+        body.len() - 2
+    } else {
+        fail Error.InvalidBlock4
+    }
+
+    if end <= start {
+        fail Error.InvalidBlock4
+    }
+
+    let fields: Vec<TagField> = []
+    let cur_tag: str = ""
+    let has_cur: bool = false
+    let cur_val: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64)
+
+    let pos: u64 = start
+    while pos < end {
+        let line_end: u64 = pos
+        let next_pos: u64 = end
+        while line_end < end {
+            let ch: u8 = body[line_end]
+            if ch == '\r' {
+                if line_end + 1 >= end || body[line_end + 1] != '\n' {
+                    fail Error.InvalidBlock4
+                }
+                next_pos = line_end + 2
+                break
+            } else if ch == '\n' {
+                next_pos = line_end + 1
+                break
+            } else if !is_printable_swift(ch) {
+                fail Error.InvalidBlock4
+            }
+            line_end += 1
+        }
+        if line_end == pos {
+            fail Error.InvalidBlock4
+        }
+        let line: [u8] = body[pos..line_end]
+        if line[0] == ':' {
+            if has_cur {
+                let v: str = cur_val.to_str() ?? fail Error.InvalidBlock4
+                fields.push(TagField { tag: cur_tag.clone(), value: v })
+                cur_val = std.bytes.Bytes.with_capacity(64)
+            }
+            if fields.len() >= MAX_BLOCK4_FIELDS {
+                fail Error.InvalidBlock4
+            }
+            let (tag, val_off) = parse_tag_prefix(line)?
+            cur_tag = tag
+            has_cur = true
+            cur_val.push_bytes(line[val_off..])
+        } else {
+            if !has_cur || line[0] == '-' {
+                fail Error.InvalidBlock4
+            }
+            cur_val.push_byte('\n')
+            cur_val.push_bytes(line)
+        }
+        if next_pos == end && line_end < end {
+            fail Error.InvalidBlock4
+        }
+        pos = next_pos
+    }
+
+    let last_v: str = cur_val.to_str() ?? fail Error.InvalidBlock4
+    fields.push(TagField { tag: cur_tag, value: last_v })
+    Block4 { fields }
+}
+
+/// Strictly parses a SWIFT FIN wire message (`{1:...}{2:...}[{3:...}]{4:...}[{5:...}]`).
+///
+/// Enforces `MAX_FIN_BYTES`, block ordering (`1 → 2 → [3] → 4 → [5]`), nested brace depth,
+/// Block 1 LT/session/sequence lengths, Block 2 Input/Output formats, Block 3 RFC 4122 UUIDv4
+/// `{121:UETR}`, unambiguous Block 4 `:NN:`/`:NNa:` tags with `-}` termination, and zero trailing bytes.
+pub fn parse_fin(wire: [u8]) -> FinMessage fails { Error } {
+    if wire.len() > MAX_FIN_BYTES {
+        fail Error.MaxBytesExceeded
+    }
+
+    let (id1, s1, e1, p1) = scan_block(wire, 0)?
+    if id1 != '1' {
+        fail Error.InvalidBlock1
+    }
+    let block1: Block1 = parse_block1_bytes(wire[s1..e1])?
+
+    let (id2, s2, e2, p2) = scan_block(wire, p1)?
+    if id2 != '2' {
+        fail Error.InvalidBlock2
+    }
+    let block2: Block2 = parse_block2_bytes(wire[s2..e2])?
+
+    let (id_next, sn, en, pn) = scan_block(wire, p2)?
+    let block3: Option<Block3> = .None
+    let block4_start: u64 = sn
+    let block4_end: u64 = en
+    let after_b4: u64 = pn
+
+    if id_next == '3' {
+        block3 = .Some(parse_block3_bytes(wire[sn..en])?)
+        let (id4, s4, e4, p4) = scan_block(wire, pn)?
+        if id4 != '4' {
+            fail Error.InvalidBlock4
+        }
+        block4_start = s4
+        block4_end = e4
+        after_b4 = p4
+    } else if id_next != '4' {
+        fail Error.InvalidBlock4
+    }
+
+    let block4: Block4 = parse_block4_bytes(wire[block4_start..block4_end])?
+
+    let block5: Option<Block5> = if after_b4 < wire.len() {
+        let (id5, s5, e5, p5) = scan_block(wire, after_b4)?
+        if id5 != '5' {
+            fail Error.InvalidBlock5
+        }
+        if p5 != wire.len() {
+            fail Error.InvalidBlock
+        }
+        .Some(parse_block5_bytes(wire[s5..e5])?)
+    } else {
+        .None
+    }
+
+    FinMessage {
+        block1,
+        block2,
+        block3,
+        block4,
+        block5,
+    }
+}
+
+/// Convenience wrapper parsing a UTF-8 SWIFT FIN string.
+pub fn parse_fin_str(wire: str) -> FinMessage fails { Error } {
+    let b: [u8] = wire
+    parse_fin(b)?
+}
+
+priv fn write_block1(mut out: std.bytes.Bytes, b1: Block1) fails { Error } {
+    validate_service_id(b1.service_id)?
+    validate_lt_address(b1.lt_address)?
+    validate_fixed_digits(b1.session_number, 4, Error.InvalidBlock1)?
+    validate_fixed_digits(b1.sequence_number, 6, Error.InvalidBlock1)?
+    out.push_str("{1:")
+    out.push_byte(b1.app_id.wire_byte())
+    out.push_str(b1.service_id)
+    out.push_str(b1.lt_address)
+    out.push_str(b1.session_number)
+    out.push_str(b1.sequence_number)
+    out.push_byte('}')
+}
+
+priv fn write_block2(mut out: std.bytes.Bytes, b2: Block2) fails { Error } {
+    out.push_str("{2:")
+    match b2 {
+        .Input(inp) => {
+            validate_fixed_digits(inp.msg_type, 3, Error.InvalidBlock2)?
+            validate_lt_address(inp.receiver_lt)?
+            out.push_byte('I')
+            out.push_str(inp.msg_type)
+            out.push_str(inp.receiver_lt)
+            out.push_byte(inp.priority.wire_byte())
+            if inp.delivery_monitoring is .Some(dm) {
+                validate_delivery_monitoring(dm)?
+                out.push_str(dm)
+                if inp.obsolescence_period is .Some(obs) {
+                    validate_fixed_digits(obs, 3, Error.InvalidBlock2)?
+                    out.push_str(obs)
+                }
+            } else if inp.obsolescence_period is .Some(_) {
+                fail Error.InvalidBlock2
+            }
+        }
+        .Output(o) => {
+            validate_fixed_digits(o.msg_type, 3, Error.InvalidBlock2)?
+            validate_hhmm(o.input_time)?
+            validate_mir(o.mir)?
+            validate_yymmdd(o.output_date) catch { _ => fail Error.InvalidBlock2 }
+            validate_hhmm(o.output_time)?
+            out.push_byte('O')
+            out.push_str(o.msg_type)
+            out.push_str(o.input_time)
+            out.push_str(o.mir)
+            out.push_str(o.output_date)
+            out.push_str(o.output_time)
+            out.push_byte(o.priority.wire_byte())
+        }
+    }
+    out.push_byte('}')
+}
+
+priv fn write_subtag_block(mut out: std.bytes.Bytes, block_num: u8, tags: Vec<SubTag>, max_tags: u64, err: Error) fails { Error } {
+    if tags.len() == 0 || tags.len() > max_tags {
+        fail err
+    }
+    out.push_byte('{')
+    out.push_byte(block_num)
+    out.push_byte(':')
+    for i in 0..tags.len() {
+        let st: SubTag = tags[i]
+        if block_num == '3' {
+            validate_block3_tag(st.tag, st.value)?
+        } else {
+            validate_block5_tag(st.tag, st.value)?
+        }
+        for j in 0..i {
+            if tags[j].tag == st.tag {
+                fail Error.DuplicateField
+            }
+        }
+        out.push_byte('{')
+        out.push_str(st.tag)
+        out.push_byte(':')
+        out.push_str(st.value)
+        out.push_byte('}')
+    }
+    out.push_byte('}')
+}
+
+priv fn write_block4_value(mut out: std.bytes.Bytes, val: str) fails { Error } {
+    let b: [u8] = val
+    let line_start: u64 = 0
+    let is_first_line: bool = true
+    for i in 0..b.len() {
+        let ch: u8 = b[i]
+        if ch == '\n' {
+            if i == line_start {
+                fail Error.InvalidBlock4
+            }
+            out.push_str("\r\n")
+            line_start = i + 1
+            is_first_line = false
+        } else {
+            if !is_printable_swift(ch) {
+                fail Error.InvalidBlock4
+            }
+            if !is_first_line && i == line_start && (ch == ':' || ch == '-') {
+                fail Error.InvalidBlock4
+            }
+            out.push_byte(ch)
+        }
+    }
+    if line_start == b.len() {
+        fail Error.InvalidBlock4
+    }
+}
+
+priv fn write_block4(mut out: std.bytes.Bytes, b4: Block4) fails { Error } {
+    if b4.fields.len() == 0 || b4.fields.len() > MAX_BLOCK4_FIELDS {
+        fail Error.InvalidBlock4
+    }
+    out.push_str("{4:\r\n")
+    for i in 0..b4.fields.len() {
+        let f: TagField = b4.fields[i]
+        validate_block4_tag(f.tag)?
+        out.push_byte(':')
+        out.push_str(f.tag)
+        out.push_byte(':')
+        write_block4_value(mut out, f.value)?
+        out.push_str("\r\n")
+    }
+    out.push_str("-}")
+}
+
+/// Deterministically serializes a validated `FinMessage` into canonical SWIFT FIN wire bytes (`\r\n`).
+pub fn serialize_fin(msg: FinMessage) -> Vec<u8> fails { Error } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256)
+    write_block1(mut out, msg.block1)?
+    write_block2(mut out, msg.block2)?
+    if msg.block3 is .Some(b3) {
+        write_subtag_block(mut out, '3', b3.tags, MAX_BLOCK3_TAGS, Error.InvalidBlock3)?
+    }
+    write_block4(mut out, msg.block4)?
+    if msg.block5 is .Some(b5) {
+        write_subtag_block(mut out, '5', b5.tags, MAX_BLOCK5_TAGS, Error.InvalidBlock5)?
+    }
+    if out.len() > MAX_FIN_BYTES {
+        fail Error.MaxBytesExceeded
+    }
+    out.into_vec()
+}

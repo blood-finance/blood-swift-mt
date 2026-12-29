@@ -1,0 +1,84 @@
+namespace blood_swift_mt
+
+priv fn bench_mt103_wire() -> Vec<u8> {
+    let s: str = "{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN3003}{3:{108:MUR202612290001}{111:001}{119:STP}{121:97ed4827-7b6f-4491-a06f-b548d5a7512d}}{4:\r\n:20:PAY202612290001\r\n:23B:CRED\r\n:32A:261229EUR125000,50\r\n:33B:USD135000,00\r\n:50K:/US1234567890\r\nACME HOLDINGS INC\r\n100 WALL STREET\r\nNEW YORK NY\r\n:59:/DE89370400440532013000\r\nEURO SUPPLIER GMBH\r\nFRANKFURT AM MAIN\r\n:70:INV 2026-8841\r\nSETTLEMENT TRANCHE 1\r\n:71A:SHA\r\n-}{5:{CHK:1234567890AB}}"
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    out.push_str(s)
+    out.into_vec()
+}
+
+priv fn bench_mt940_25_lines_wire() -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2048)
+    out.push_str("{1:F01DEUTDEFFXXXX0002000100}{2:O9400800261229DEUTDEFFXXXX00020001002612290801N}{4:\r\n")
+    out.push_str(":20:STMT20261229025\r\n")
+    out.push_str(":25:DE89370400440532013000\r\n")
+    out.push_str(":28C:00042/001\r\n")
+    out.push_str(":60F:C261228EUR100000,00\r\n")
+    // 25 lines: 15 credits of 1,000.50 (+15,007.50) and 10 debits of 500.25 (-5,002.50) -> net +10,005.00
+    for i in 0..25 {
+        let d0: u8 = ((i / 10) % 10).to_u8() + '0'
+        let d1: u8 = (i % 10).to_u8() + '0'
+        if i < 15 {
+            out.push_str(":61:2612291229C1000,50NTRFCR")
+            out.push_byte(d0)
+            out.push_byte(d1)
+            out.push_str("//BK")
+            out.push_byte(d0)
+            out.push_byte(d1)
+            out.push_str("\r\n:86:CUSTOMER CREDIT SETTLEMENT ")
+            out.push_byte(d0)
+            out.push_byte(d1)
+            out.push_str("\r\n")
+        } else {
+            out.push_str(":61:2612291229D500,25FCHGDR")
+            out.push_byte(d0)
+            out.push_byte(d1)
+            out.push_str("\r\n:86:BANK CHARGE DEBIT ")
+            out.push_byte(d0)
+            out.push_byte(d1)
+            out.push_str("\r\n")
+        }
+    }
+    out.push_str(":62F:C261229EUR110005,00\r\n-}")
+    out.into_vec()
+}
+
+/// Benchmarks full FIN + typed MT103 parse and CBPR+ `pacs.008` projection.
+pub fn bench_parse_mt103(mut b: std.perf.Bencher) -> u64 {
+    let wire: Vec<u8> = bench_mt103_wire()
+    let acc: u64 = 0
+    while b.step() {
+        match try parse_mt103(wire) {
+            .Ok(mt) => match try mt103_to_pacs008(mt) {
+                .Ok(p8) => {
+                    acc += p8.amount_minor
+                }
+                .Err(_) => {
+                    assert false
+                }
+            }
+            .Err(_) => {
+                assert false
+            }
+        }
+    }
+    acc.black_box()
+}
+
+/// Benchmarks full FIN + typed MT940 25-line statement parse with exact 128-bit balance conservation.
+pub fn bench_parse_mt940_25_lines(mut b: std.perf.Bencher) -> u64 {
+    let wire: Vec<u8> = bench_mt940_25_lines_wire()
+    let acc: u64 = 0
+    while b.step() {
+        match try parse_mt940(wire) {
+            .Ok(stmt) => {
+                acc += stmt.closing_balance.amount.amount_minor
+                acc += stmt.lines.len()
+            }
+            .Err(_) => {
+                assert false
+            }
+        }
+    }
+    acc.black_box()
+}

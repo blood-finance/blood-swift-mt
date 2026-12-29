@@ -1,0 +1,78 @@
+# `blood-swift-mt`
+
+> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Implements a strict **SWIFT FIN** envelope parser/serializer (Blocks 1–5), exact zero-float comma-decimal amount codec, typed **MT103**, **MT940**, and **MT950** codecs with 128-bit balance conservation, and a deterministic **MT103 → ISO 20022 `pacs.008`** CBPR+ field projection. Not audited for production interbank payment or treasury systems.
+
+**`blood-swift-mt`** is a zero-capability (`caps: []`), zero-float SWIFT FIN message parser, builder, validator, and deterministic MT103 → `pacs.008` mapper written in [Blood](https://github.com/anomalyco/blood).
+
+## Verification & Performance Scorecard
+
+| Axis | Verified Status (`Blood 0.0.26 #26b18274`, `macos-arm64`) |
+| :--- | :--- |
+| **Capability Isolation** | `caps: []` · zero production `needs {}` host services · zero floating-point arithmetic |
+| **Checks & Sanitizers** | `blood check --all-errors` · `0` lint findings (`{"lexicon": true}`) · **7/7** VM & `-O3` native · `--guard=underflow` · `--asan` |
+| **Timed VM Fuzzing** | `blood test --fuzz 5s` — **0 failures** (**172** cases, **17** corpus, **2,283** edges) |
+| **Mutation Testing** | [`blood-mutants`](https://github.com/jackrdye/blood-mutants) unfiltered: **94.32%** (**498/528** killed, **30** survived, **0 unviable**, **0 timeouts**) |
+| **Native `-O3` Speed** | `bench_parse_mt103`: **1,206.1 ns/iter** (p95 1,228.5 ns, 1.8 MiB RSS) · `bench_parse_mt940_25_lines`: **5,747.2 ns/iter** (p95 5,935.8 ns, 1.9 MiB RSS) |
+
+## Features (`v0.1.0`)
+
+- **Zero host capabilities (`caps: []`) & zero floats:** Pure deterministic wire codec, validator, and CBPR+ projection declaring `caps: []` with zero production `needs {}` services and exact `u64` integer minor units.
+- **Strict FIN Block 1–5 envelope parser & serializer (`fin.blood`):**
+  - **Block 1 (`{1:...}` Basic Header):** App ID (`F`/`A`/`L`), Service ID (`01`/`21`), 12-char LT Address (validated 8-char BIC + terminal + branch), 4-digit session, 6-digit sequence.
+  - **Block 2 (`{2:...}` Application Header):** Full support for both **Input** (`I` + 3-digit MT + 12-char receiver LT + priority `S`/`U`/`N` + optional delivery monitoring & obsolescence) and **Output** (`O` + 3-digit MT + input time + 28-char MIR + output date/time + priority).
+  - **Block 3 (`{3:...}` User Header):** Duplicate-free sub-tag map (`{108:MUR}`, `{111:service_type}`, `{119:validation_flag}`, `{121:UETR}`) with **strict RFC 4122 UUIDv4 validation** when `{121:...}` is present.
+  - **Block 4 (`{4:\r\n:tag:value...\r\n-}` Text Block):** Strict `:NN:` / `:NNa:` tag parser supporting `\r\n` and `\n`, multi-line field values, deterministic `\r\n` serialization, rejection of embedded `:` or `-` continuation ambiguity, missing `-}` terminators, control characters, and brace nesting violations.
+  - **Block 5 (`{5:...}` Trailer):** Optional `{CHK:...}`, `{MAC:...}`, `{PDE:...}`, `{TNG:...}` sub-tags with hex validation on `CHK` (12 hex) and `MAC` (8 hex).
+- **Exact SWIFT comma-decimal parser & formatter (`amount.blood`):**
+  - Parses SWIFT comma-decimal amounts (`1234,50`, `1000,`, `0,05`) with ISO 4217 currency minor-unit exponents (`0` for `JPY`/`KRW`, `2` for `USD`/`EUR`/`GBP`/`AUD`, `3` for `KWD`/`BHD`/`OMR`, or explicit `0..=6`) directly into exact `u64` minor units — rejecting `.`, missing `,`, empty mantissa, spaces, signs, excess fractional digits, and `u64` overflow.
+- **Typed MT103 & MT940/MT950 codecs (`messages.blood`):**
+  - **MT103 (Single Customer Credit Transfer):** `:20:`, `:23B:` (`CRED`/`CRTS`/`SPAY`/`SPRI`/`SSTD`), `:32A:`, optional `:33B:`, `:50K:`/`:50A:`/`:50F:`, `:59:`/`:59A:`/`:59F:`, optional `:70:`, `:71A:` (`BEN`/`OUR`/`SHA`) with full roundtrip builders (`build_mt103` / `serialize_mt103`).
+  - **MT940 / MT950 Statements:** `:20:`, `:25:`, `:28C:`, `:60F:`/`:60M:`, `:61:` (value date, optional `MMDD` entry date, `C`/`D`/`RC`/`RD`, optional funds code, exact amount, `N`/`F`/`S` txn type, customer/bank refs, supplementary details), optional `:86:` narrative (MT940 only), `:62F:`/`:62M:` — **enforcing overflow-free 128-bit balance conservation (`opening + credits - debits == closing`)**!
+- **Deterministic MT103 → `pacs.008` CBPR+ projection (`mt103_to_pacs008`):**
+  - Pure mapping into `Mt103ToPacs008` (`msg_id`, `end_to_end_id`, `uetr`, ISO `YYYY-MM-DD` `settlement_date`, `currency`, `amount_minor`, `charge_bearer` `DEBT`/`CRED`/`SHAR`, `debtor_bic`, `creditor_bic`, `debtor_name`, `creditor_name`, normalized `remittance_info`).
+
+## Install
+
+```sh
+blood pkg add github:blood-finance/blood-swift-mt@v0.1.0 --name blood_swift_mt
+```
+
+## Quick Example
+
+```blood
+namespace demo
+
+pub fn map_mt103_sample() -> blood_swift_mt.Mt103ToPacs008 fails { blood_swift_mt.Error } {
+    let wire: [u8] = "{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN3003}{3:{108:MUR202612290001}{111:001}{121:97ed4827-7b6f-4491-a06f-b548d5a7512d}}{4:\r\n:20:PAY202612290001\r\n:23B:CRED\r\n:32A:261229EUR125000,50\r\n:50K:/US1234567890\r\nACME HOLDINGS INC\r\n:59:/DE89370400440532013000\r\nEURO SUPPLIER GMBH\r\n:70:INV 2026-8841\r\n:71A:SHA\r\n-}"
+    let mt: blood_swift_mt.Mt103 = blood_swift_mt.parse_mt103(wire)?
+    blood_swift_mt.mt103_to_pacs008(mt)?
+}
+```
+
+## Verification & Benchmarks
+
+Verified on Apple Silicon (`macos-arm64`, Blood `0.0.26` `#26b18274`; benchmark timings vary with CPU model and machine load):
+
+```sh
+blood check --all-errors
+blood lint
+blood test
+blood test --release --engine native
+blood test --release --guard=underflow
+blood test --release --asan
+blood test --fuzz 5s
+blood bench --samples 10 --min-ms 150
+```
+
+| Benchmark | Sampled Median (`-O3`, `--samples 10 --min-ms 150`) | p95 | Peak RSS | Notes |
+| :--- | ---: | ---: | ---: | :--- |
+| `blood_swift_mt.bench_parse_mt103` | **1,206.1 ns/iter** | 1,228.5 ns/iter | 1.8 MiB | Full FIN Blocks 1–5 + typed MT103 parse + CBPR+ `pacs.008` projection (~829K msgs/sec) |
+| `blood_swift_mt.bench_parse_mt940_25_lines` | **5,747.2 ns/iter** | 5,935.8 ns/iter | 1.9 MiB | Full 25-line MT940 parse (`:61:` + `:86:`) + 128-bit balance conservation check (~174K statements/sec) |
+
+## Contributing & Security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+
+## License
+
+Dual-licensed under **`MIT OR Apache-2.0`** ([LICENSE-MIT](LICENSE-MIT) / [LICENSE-APACHE](LICENSE-APACHE)).

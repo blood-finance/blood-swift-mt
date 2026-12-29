@@ -1,0 +1,890 @@
+namespace blood_swift_mt
+
+@derive(Copy, Eq)
+priv struct Sum128 {
+    hi: u64
+    lo: u64
+}
+
+priv fn sum128_zero() -> Sum128 {
+    Sum128 { hi: 0, lo: 0 }
+}
+
+priv fn sum128_add(s: Sum128, v: u64) -> Sum128 {
+    let headroom: u64 = std.u64.MAX - s.lo
+    if v > headroom {
+        Sum128 { hi: s.hi + 1, lo: (v - headroom) - 1 }
+    } else {
+        Sum128 { hi: s.hi, lo: s.lo + v }
+    }
+}
+
+priv fn validate_len_range(n: u64, min_len: u64, max_len: u64) fails { Error } {
+    if n < min_len || n > max_len {
+        fail Error.InvalidField
+    }
+}
+
+priv fn split_lines(val: str) -> Vec<str> fails { Error } {
+    let b: [u8] = val
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '\n' {
+            if i == start {
+                fail Error.InvalidField
+            }
+            lines.push(slice_str(b[start..i], Error.InvalidField)?)
+            start = i + 1
+        }
+    }
+    if start == b.len() {
+        fail Error.InvalidField
+    }
+    lines.push(slice_str(b[start..b.len()], Error.InvalidField)?)
+    lines
+}
+
+priv fn validate_bounded_lines(val: str, max_lines: u64, max_line_len: u64) fails { Error } {
+    let lines: Vec<str> = split_lines(val)?
+    validate_len_range(lines.len(), 1, max_lines)?
+    for i in 0..lines.len() {
+        validate_len_range(lines[i].len(), 1, max_line_len)?
+    }
+}
+
+priv fn validate_option_f_line(line: str) fails { Error } {
+    let lb: [u8] = line
+    validate_len_range(lb.len(), 3, 35)?
+    if lb[0] < '1' || lb[0] > '8' || lb[1] != '/' {
+        fail Error.InvalidField
+    }
+}
+
+priv fn validate_txn_type(txn_type: str) fails { Error } {
+    let tb: [u8] = txn_type
+    if tb.len() != 4 || (tb[0] != 'N' && tb[0] != 'F' && tb[0] != 'S') {
+        fail Error.InvalidField
+    }
+    for k in 1..4 {
+        if !is_upper_alnum(tb[k]) {
+            fail Error.InvalidField
+        }
+    }
+}
+
+priv fn validate_swift_ref(s: str) fails { Error } {
+    let b: [u8] = s
+    validate_len_range(b.len(), 1, 16)?
+    if b[0] == '/' || b[b.len() - 1] == '/' {
+        fail Error.InvalidField
+    }
+    for i in 0..b.len() {
+        if !is_printable_swift(b[i]) {
+            fail Error.InvalidField
+        }
+        if i + 1 < b.len() && b[i] == '/' && b[i + 1] == '/' {
+            fail Error.InvalidField
+        }
+    }
+}
+
+priv fn validate_statement_number(s: str) fails { Error } {
+    let b: [u8] = s
+    let slash: u64 = b.len()
+    for i in 0..b.len() {
+        if b[i] == '/' {
+            slash = i
+            break
+        }
+    }
+    if slash == b.len() {
+        validate_len_range(b.len(), 1, 5)?
+        validate_all_digits(b, Error.InvalidField)?
+    } else {
+        let right_len: u64 = b.len() - slash - 1
+        validate_len_range(slash, 1, 5)?
+        validate_len_range(right_len, 1, 5)?
+        validate_all_digits(b[0..slash], Error.InvalidField)?
+        validate_all_digits(b[slash + 1..b.len()], Error.InvalidField)?
+    }
+}
+
+priv fn parse_currency_amount_bytes(b: [u8]) -> CurrencyAmount fails { Error } {
+    if b.len() < 5 {
+        fail Error.InvalidAmount
+    }
+    let ccy: str = slice_str(b[0..3], Error.InvalidCurrency)?
+    let exp: u8 = currency_exponent(ccy)?
+    let amt: u64 = parse_swift_amount_bytes(b[3..b.len()], exp)?
+    CurrencyAmount {
+        currency: ccy,
+        amount_minor: amt,
+        minor_exponent: exp,
+    }
+}
+
+priv fn validate_currency_amount(ca: CurrencyAmount) fails { Error } {
+    let expected_exp: u8 = currency_exponent(ca.currency)?
+    if ca.minor_exponent != expected_exp {
+        fail Error.InvalidAmount
+    }
+}
+
+priv fn parse_party(option: PartyOption, val: str) -> Party fails { Error } {
+    let raw_lines: Vec<str> = split_lines(val)?
+    match option {
+        .OptionA => {
+            if raw_lines.len() == 1 {
+                validate_bic(raw_lines[0])?
+                Party {
+                    option: PartyOption.OptionA,
+                    account: .None,
+                    bic: .Some(raw_lines[0].clone()),
+                    lines: [],
+                }
+            } else if raw_lines.len() == 2 {
+                let lb: [u8] = raw_lines[0]
+                validate_len_range(lb.len(), 2, 35)?
+                if lb[0] != '/' {
+                    fail Error.InvalidField
+                }
+                validate_bic(raw_lines[1])?
+                Party {
+                    option: PartyOption.OptionA,
+                    account: .Some(raw_lines[0][1..].clone()),
+                    bic: .Some(raw_lines[1].clone()),
+                    lines: [],
+                }
+            } else {
+                fail Error.InvalidField
+            }
+        }
+        .OptionK => {
+            let first_b: [u8] = raw_lines[0]
+            let account: Option<str> = .None
+            let start_idx: u64 = 0
+            if first_b[0] == '/' {
+                validate_len_range(first_b.len(), 2, 35)?
+                account = .Some(raw_lines[0][1..].clone())
+                start_idx = 1
+            }
+            validate_len_range(raw_lines.len() - start_idx, 1, 4)?
+            let lines: Vec<str> = []
+            for i in start_idx..raw_lines.len() {
+                validate_len_range(raw_lines[i].len(), 1, 35)?
+                lines.push(raw_lines[i].clone())
+            }
+            Party {
+                option: PartyOption.OptionK,
+                account,
+                bic: .None,
+                lines,
+            }
+        }
+        .OptionF => {
+            validate_len_range(raw_lines.len(), 2, 5)?
+            validate_len_range(raw_lines[0].len(), 1, 35)?
+            let lines: Vec<str> = []
+            for i in 1..raw_lines.len() {
+                validate_option_f_line(raw_lines[i])?
+                lines.push(raw_lines[i].clone())
+            }
+            Party {
+                option: PartyOption.OptionF,
+                account: .Some(raw_lines[0].clone()),
+                bic: .None,
+                lines,
+            }
+        }
+    }
+}
+
+priv fn format_party(p: Party, is_ordering: bool) -> (str, str) fails { Error } {
+    let tag: str = match p.option {
+        .OptionA => if is_ordering { "50A" } else { "59A" }
+        .OptionK => if is_ordering { "50K" } else { "59" }
+        .OptionF => if is_ordering { "50F" } else { "59F" }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64)
+    match p.option {
+        .OptionA => {
+            if p.lines.len() != 0 {
+                fail Error.InvalidField
+            }
+            let bic: str = p.bic ?? fail Error.InvalidField
+            validate_bic(bic)?
+            if p.account is .Some(acc) {
+                validate_len_range(acc.len(), 1, 34)?
+                out.push_byte('/')
+                out.push_str(acc)
+                out.push_byte('\n')
+            }
+            out.push_str(bic)
+        }
+        .OptionK => {
+            if p.bic.is_some() {
+                fail Error.InvalidField
+            }
+            validate_len_range(p.lines.len(), 1, 4)?
+            if p.account is .Some(acc) {
+                validate_len_range(acc.len(), 1, 34)?
+                out.push_byte('/')
+                out.push_str(acc)
+                out.push_byte('\n')
+            }
+            for i in 0..p.lines.len() {
+                validate_len_range(p.lines[i].len(), 1, 35)?
+                if i > 0 {
+                    out.push_byte('\n')
+                }
+                out.push_str(p.lines[i])
+            }
+        }
+        .OptionF => {
+            if p.bic.is_some() {
+                fail Error.InvalidField
+            }
+            validate_len_range(p.lines.len(), 1, 4)?
+            let party_id: str = p.account ?? fail Error.InvalidField
+            validate_len_range(party_id.len(), 1, 35)?
+            out.push_str(party_id)
+            for i in 0..p.lines.len() {
+                validate_option_f_line(p.lines[i])?
+                out.push_byte('\n')
+                out.push_str(p.lines[i])
+            }
+        }
+    }
+    (tag, out.to_str() ?? fail Error.InvalidField)
+}
+
+/// Parses a typed SWIFT MT103 (Single Customer Credit Transfer) from an already-parsed `FinMessage`.
+pub fn parse_mt103_fin(msg: FinMessage) -> Mt103 fails { Error } {
+    if msg.block2.msg_type() != "103" {
+        fail Error.UnsupportedMessageType
+    }
+
+    let ref20: Option<str> = .None
+    let op23b: Option<BankOperationCode> = .None
+    let val_date: Option<str> = .None
+    let settle_amt: Option<CurrencyAmount> = .None
+    let instr_amt: Option<CurrencyAmount> = .None
+    let ordering: Option<Party> = .None
+    let beneficiary: Option<Party> = .None
+    let remit: Option<str> = .None
+    let charges: Option<ChargeDetails> = .None
+
+    for i in 0..msg.block4.fields.len() {
+        let f: TagField = msg.block4.fields[i]
+        if f.tag == "20" {
+            if ref20.is_some() { fail Error.DuplicateField }
+            validate_swift_ref(f.value)?
+            ref20 = .Some(f.value.clone())
+        } else if f.tag == "23B" {
+            if op23b.is_some() { fail Error.DuplicateField }
+            op23b = .Some(BankOperationCode.parse(f.value)?)
+        } else if f.tag == "32A" {
+            if settle_amt.is_some() { fail Error.DuplicateField }
+            let b: [u8] = f.value
+            if b.len() < 11 {
+                fail Error.InvalidField
+            }
+            let d_str: str = slice_str(b[0..6], Error.InvalidDate)?
+            validate_yymmdd(d_str)?
+            let ca: CurrencyAmount = parse_currency_amount_bytes(b[6..b.len()])?
+            if ca.amount_minor == 0 {
+                fail Error.InvalidAmount
+            }
+            val_date = .Some(d_str)
+            settle_amt = .Some(ca)
+        } else if f.tag == "33B" {
+            if instr_amt.is_some() { fail Error.DuplicateField }
+            let b: [u8] = f.value
+            let ca: CurrencyAmount = parse_currency_amount_bytes(b)?
+            if ca.amount_minor == 0 {
+                fail Error.InvalidAmount
+            }
+            instr_amt = .Some(ca)
+        } else if f.tag == "50A" || f.tag == "50K" || f.tag == "50F" {
+            if ordering.is_some() { fail Error.DuplicateField }
+            let opt: PartyOption = if f.tag == "50A" {
+                PartyOption.OptionA
+            } else if f.tag == "50K" {
+                PartyOption.OptionK
+            } else {
+                PartyOption.OptionF
+            }
+            ordering = .Some(parse_party(opt, f.value)?)
+        } else if f.tag == "59" || f.tag == "59A" || f.tag == "59F" {
+            if beneficiary.is_some() { fail Error.DuplicateField }
+            let opt: PartyOption = if f.tag == "59A" {
+                PartyOption.OptionA
+            } else if f.tag == "59" {
+                PartyOption.OptionK
+            } else {
+                PartyOption.OptionF
+            }
+            beneficiary = .Some(parse_party(opt, f.value)?)
+        } else if f.tag == "70" {
+            if remit.is_some() { fail Error.DuplicateField }
+            validate_bounded_lines(f.value, 4, 35)?
+            remit = .Some(f.value.clone())
+        } else if f.tag == "71A" {
+            if charges.is_some() { fail Error.DuplicateField }
+            charges = .Some(ChargeDetails.parse(f.value)?)
+        }
+    }
+
+    Mt103 {
+        block1: msg.block1.clone(),
+        block2: msg.block2.clone(),
+        block3: msg.block3.clone(),
+        block5: msg.block5.clone(),
+        transaction_ref: ref20 ?? fail Error.MissingRequiredField,
+        bank_operation_code: op23b ?? fail Error.MissingRequiredField,
+        value_date: val_date ?? fail Error.MissingRequiredField,
+        settlement_amount: settle_amt ?? fail Error.MissingRequiredField,
+        instructed_amount: instr_amt,
+        ordering_customer: ordering ?? fail Error.MissingRequiredField,
+        beneficiary_customer: beneficiary ?? fail Error.MissingRequiredField,
+        remittance_info: remit,
+        charge_details: charges ?? fail Error.MissingRequiredField,
+    }
+}
+
+/// Strictly parses a SWIFT MT103 message directly from FIN wire bytes.
+pub fn parse_mt103(wire: [u8]) -> Mt103 fails { Error } {
+    let fin: FinMessage = parse_fin(wire)?
+    parse_mt103_fin(fin)?
+}
+
+/// Builds a validated `FinMessage` envelope from a typed `Mt103`.
+pub fn build_mt103(mt: Mt103) -> FinMessage fails { Error } {
+    if mt.block2.msg_type() != "103" {
+        fail Error.UnsupportedMessageType
+    }
+    validate_swift_ref(mt.transaction_ref)?
+    validate_yymmdd(mt.value_date)?
+    validate_currency_amount(mt.settlement_amount)?
+    if mt.settlement_amount.amount_minor == 0 {
+        fail Error.InvalidAmount
+    }
+
+    let fields: Vec<TagField> = []
+    fields.push(TagField { tag: "20", value: mt.transaction_ref.clone() })
+    fields.push(TagField { tag: "23B", value: mt.bank_operation_code.wire_code() })
+
+    let f32a: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32)
+    f32a.push_str(mt.value_date)
+    f32a.push_str(mt.settlement_amount.currency)
+    write_swift_amount(mut f32a, mt.settlement_amount.amount_minor, mt.settlement_amount.minor_exponent)?
+    fields.push(TagField { tag: "32A", value: f32a.to_str() ?? fail Error.InvalidField })
+
+    if mt.instructed_amount is .Some(ia) {
+        validate_currency_amount(ia)?
+        if ia.amount_minor == 0 {
+            fail Error.InvalidAmount
+        }
+        let f33b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24)
+        f33b.push_str(ia.currency)
+        write_swift_amount(mut f33b, ia.amount_minor, ia.minor_exponent)?
+        fields.push(TagField { tag: "33B", value: f33b.to_str() ?? fail Error.InvalidField })
+    }
+
+    let (ord_tag, ord_val) = format_party(mt.ordering_customer, true)?
+    fields.push(TagField { tag: ord_tag, value: ord_val })
+
+    let (ben_tag, ben_val) = format_party(mt.beneficiary_customer, false)?
+    fields.push(TagField { tag: ben_tag, value: ben_val })
+
+    if mt.remittance_info is .Some(rem) {
+        validate_bounded_lines(rem, 4, 35)?
+        fields.push(TagField { tag: "70", value: rem.clone() })
+    }
+
+    fields.push(TagField { tag: "71A", value: mt.charge_details.wire_code() })
+
+    FinMessage {
+        block1: mt.block1.clone(),
+        block2: mt.block2.clone(),
+        block3: mt.block3.clone(),
+        block4: Block4 { fields },
+        block5: mt.block5.clone(),
+    }
+}
+
+/// Validates and serializes a typed `Mt103` into canonical SWIFT FIN wire bytes.
+pub fn serialize_mt103(mt: Mt103) -> Vec<u8> fails { Error } {
+    let fin: FinMessage = build_mt103(mt)?
+    serialize_fin(fin)?
+}
+
+priv fn parse_balance(val: str, is_intermediate: bool) -> Balance fails { Error } {
+    let b: [u8] = val
+    if b.len() < 12 {
+        fail Error.InvalidField
+    }
+    let mark: BalanceMark = if b[0] == 'C' {
+        BalanceMark.Credit
+    } else if b[0] == 'D' {
+        BalanceMark.Debit
+    } else {
+        fail Error.InvalidField
+    }
+    let d_str: str = slice_str(b[1..7], Error.InvalidDate)?
+    validate_yymmdd(d_str)?
+    let amount: CurrencyAmount = parse_currency_amount_bytes(b[7..b.len()])?
+    Balance {
+        is_intermediate,
+        mark,
+        date: d_str,
+        amount,
+    }
+}
+
+priv fn format_balance(bal: Balance, prefix: str) -> (str, str) fails { Error } {
+    validate_yymmdd(bal.date)?
+    validate_currency_amount(bal.amount)?
+    let tag: str = if bal.is_intermediate {
+        "${prefix}M"
+    } else {
+        "${prefix}F"
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32)
+    out.push_byte(bal.mark.wire_byte())
+    out.push_str(bal.date)
+    out.push_str(bal.amount.currency)
+    write_swift_amount(mut out, bal.amount.amount_minor, bal.amount.minor_exponent)?
+    (tag, out.to_str() ?? fail Error.InvalidField)
+}
+
+priv fn parse_statement_line(val: str, minor_exponent: u8) -> StatementLine fails { Error } {
+    let raw_lines: Vec<str> = split_lines(val)?
+    if raw_lines.len() > 2 {
+        fail Error.InvalidField
+    }
+    let supp: Option<str> = if raw_lines.len() == 2 {
+        validate_len_range(raw_lines[1].len(), 1, 34)?
+        .Some(raw_lines[1].clone())
+    } else {
+        .None
+    }
+
+    let b: [u8] = raw_lines[0]
+    if b.len() < 14 {
+        fail Error.InvalidField
+    }
+    let value_date: str = slice_str(b[0..6], Error.InvalidDate)?
+    validate_yymmdd(value_date)?
+    let pos: u64 = 6
+
+    let entry_date: Option<str> = if pos + 4 <= b.len() && is_digit(b[pos]) {
+        let ed: str = slice_str(b[pos..pos + 4], Error.InvalidDate)?
+        validate_mmdd(ed)?
+        pos += 4
+        .Some(ed)
+    } else {
+        .None
+    }
+
+    let mark: DebitCreditMark = if pos + 2 <= b.len() && b[pos] == 'R' && b[pos + 1] == 'C' {
+        pos += 2
+        DebitCreditMark.ReversalCredit
+    } else if pos + 2 <= b.len() && b[pos] == 'R' && b[pos + 1] == 'D' {
+        pos += 2
+        DebitCreditMark.ReversalDebit
+    } else if pos < b.len() && b[pos] == 'C' {
+        pos += 1
+        DebitCreditMark.Credit
+    } else if pos < b.len() && b[pos] == 'D' {
+        pos += 1
+        DebitCreditMark.Debit
+    } else {
+        fail Error.InvalidField
+    }
+
+    let funds_code: Option<str> = if pos < b.len() && is_upper(b[pos]) {
+        let fc: str = slice_str(b[pos..pos + 1], Error.InvalidField)?
+        pos += 1
+        .Some(fc)
+    } else {
+        .None
+    }
+
+    let amt_start: u64 = pos
+    while pos < b.len() && (is_digit(b[pos]) || b[pos] == ',') {
+        pos += 1
+    }
+    let amount_minor: u64 = parse_swift_amount_bytes(b[amt_start..pos], minor_exponent)?
+
+    if pos + 4 >= b.len() {
+        fail Error.InvalidField
+    }
+    let txn_type: str = slice_str(b[pos..pos + 4], Error.InvalidField)?
+    validate_txn_type(txn_type)?
+    pos += 4
+
+    let rem: [u8] = b[pos..b.len()]
+    let dslash: u64 = rem.len()
+    let sidx: u64 = 0
+    while sidx + 1 < rem.len() {
+        if rem[sidx] == '/' && rem[sidx + 1] == '/' {
+            dslash = sidx
+            break
+        }
+        sidx += 1
+    }
+
+    let customer_ref: str = if dslash == rem.len() {
+        validate_len_range(rem.len(), 1, 16)?
+        slice_str(rem, Error.InvalidField)?
+    } else {
+        validate_len_range(dslash, 1, 16)?
+        slice_str(rem[0..dslash], Error.InvalidField)?
+    }
+
+    let bank_ref: Option<str> = if dslash == rem.len() {
+        .None
+    } else {
+        let br_len: u64 = rem.len() - dslash - 2
+        validate_len_range(br_len, 1, 16)?
+        .Some(slice_str(rem[dslash + 2..rem.len()], Error.InvalidField)?)
+    }
+
+    StatementLine {
+        value_date,
+        entry_date,
+        mark,
+        funds_code,
+        amount_minor,
+        txn_type,
+        customer_ref,
+        bank_ref,
+        supplementary_details: supp,
+        narrative: .None,
+    }
+}
+
+priv fn format_statement_line(line: StatementLine, minor_exponent: u8) -> str fails { Error } {
+    validate_yymmdd(line.value_date)?
+    if line.entry_date is .Some(ed) {
+        validate_mmdd(ed)?
+    }
+    validate_txn_type(line.txn_type)?
+    validate_len_range(line.customer_ref.len(), 1, 16)?
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64)
+    out.push_str(line.value_date)
+    if line.entry_date is .Some(ed) {
+        out.push_str(ed)
+    }
+    out.push_str(line.mark.wire_code())
+    if line.funds_code is .Some(fc) {
+        let fb: [u8] = fc
+        if fb.len() != 1 || !is_upper(fb[0]) {
+            fail Error.InvalidField
+        }
+        out.push_str(fc)
+    }
+    write_swift_amount(mut out, line.amount_minor, minor_exponent)?
+    out.push_str(line.txn_type)
+    out.push_str(line.customer_ref)
+    if line.bank_ref is .Some(br) {
+        validate_len_range(br.len(), 1, 16)?
+        out.push_str("//")
+        out.push_str(br)
+    }
+    if line.supplementary_details is .Some(sd) {
+        validate_len_range(sd.len(), 1, 34)?
+        out.push_byte('\n')
+        out.push_str(sd)
+    }
+    out.to_str() ?? fail Error.InvalidField
+}
+
+/// Verifies exact 128-bit integer balance conservation on an MT940/MT950 statement:
+/// `opening + sum(credits + reversal_debits) - sum(debits + reversal_credits) == closing`.
+/// Fails with `Error.InvalidCurrency` on currency/exponent mismatch and `Error.BalanceMismatch`
+/// if conservation is off by even a single minor unit.
+pub fn verify_statement_balance(stmt: Mt940Statement) fails { Error } {
+    validate_currency_amount(stmt.opening_balance.amount)?
+    validate_currency_amount(stmt.closing_balance.amount)?
+    if stmt.opening_balance.amount.currency != stmt.closing_balance.amount.currency {
+        fail Error.InvalidCurrency
+    }
+
+    let lhs: Sum128 = sum128_zero()
+    let rhs: Sum128 = sum128_zero()
+
+    match stmt.opening_balance.mark {
+        .Credit => { lhs = sum128_add(lhs, stmt.opening_balance.amount.amount_minor) }
+        .Debit => { rhs = sum128_add(rhs, stmt.opening_balance.amount.amount_minor) }
+    }
+
+    for i in 0..stmt.lines.len() {
+        let ln: StatementLine = stmt.lines[i]
+        match ln.mark {
+            .Credit | .ReversalDebit => { lhs = sum128_add(lhs, ln.amount_minor) }
+            .Debit | .ReversalCredit => { rhs = sum128_add(rhs, ln.amount_minor) }
+        }
+    }
+
+    match stmt.closing_balance.mark {
+        .Credit => { rhs = sum128_add(rhs, stmt.closing_balance.amount.amount_minor) }
+        .Debit => { lhs = sum128_add(lhs, stmt.closing_balance.amount.amount_minor) }
+    }
+
+    if lhs != rhs {
+        fail Error.BalanceMismatch
+    }
+}
+
+/// Parses a typed SWIFT MT940 or MT950 statement from a `FinMessage` and enforces exact balance conservation.
+pub fn parse_statement_fin(msg: FinMessage) -> Mt940Statement fails { Error } {
+    let mt: str = msg.block2.msg_type()
+    let kind: StatementKind = if mt == "940" {
+        StatementKind.Mt940
+    } else if mt == "950" {
+        StatementKind.Mt950
+    } else {
+        fail Error.UnsupportedMessageType
+    }
+
+    let ref20: Option<str> = .None
+    let acct25: Option<str> = .None
+    let stmt28c: Option<str> = .None
+    let opening: Option<Balance> = .None
+    let closing: Option<Balance> = .None
+    let lines: Vec<StatementLine> = []
+    let last_had_86: bool = false
+
+    for i in 0..msg.block4.fields.len() {
+        let f: TagField = msg.block4.fields[i]
+        if f.tag == "20" {
+            if ref20.is_some() { fail Error.DuplicateField }
+            validate_swift_ref(f.value)?
+            ref20 = .Some(f.value.clone())
+        } else if f.tag == "25" {
+            if acct25.is_some() { fail Error.DuplicateField }
+            validate_len_range(f.value.len(), 1, 35)?
+            acct25 = .Some(f.value.clone())
+        } else if f.tag == "28C" {
+            if stmt28c.is_some() { fail Error.DuplicateField }
+            validate_statement_number(f.value)?
+            stmt28c = .Some(f.value.clone())
+        } else if f.tag == "60F" || f.tag == "60M" {
+            if opening.is_some() { fail Error.DuplicateField }
+            opening = .Some(parse_balance(f.value, f.tag == "60M")?)
+        } else if f.tag == "61" {
+            let ob: Balance = opening ?? fail Error.MissingRequiredField
+            if closing.is_some() {
+                fail Error.InvalidField
+            }
+            let sl: StatementLine = parse_statement_line(f.value, ob.amount.minor_exponent)?
+            lines.push(sl)
+            last_had_86 = false
+        } else if f.tag == "86" {
+            match kind {
+                .Mt950 => { fail Error.InvalidField }
+                .Mt940 => {}
+            }
+            if lines.len() == 0 || last_had_86 || closing.is_some() {
+                fail Error.InvalidField
+            }
+            validate_bounded_lines(f.value, 6, 65)?
+            let last_idx: u64 = lines.len() - 1
+            lines[last_idx].narrative = .Some(f.value.clone())
+            last_had_86 = true
+        } else if f.tag == "62F" || f.tag == "62M" {
+            if closing.is_some() { fail Error.DuplicateField }
+            closing = .Some(parse_balance(f.value, f.tag == "62M")?)
+        }
+    }
+
+    let stmt: Mt940Statement = Mt940Statement {
+        kind,
+        block1: msg.block1.clone(),
+        block2: msg.block2.clone(),
+        block3: msg.block3.clone(),
+        block5: msg.block5.clone(),
+        transaction_ref: ref20 ?? fail Error.MissingRequiredField,
+        account_id: acct25 ?? fail Error.MissingRequiredField,
+        statement_number: stmt28c ?? fail Error.MissingRequiredField,
+        opening_balance: opening ?? fail Error.MissingRequiredField,
+        lines,
+        closing_balance: closing ?? fail Error.MissingRequiredField,
+    }
+    verify_statement_balance(stmt)?
+    stmt
+}
+
+/// Strictly parses a SWIFT MT940 or MT950 statement from FIN wire bytes and enforces exact balance conservation.
+pub fn parse_statement(wire: [u8]) -> Mt940Statement fails { Error } {
+    let fin: FinMessage = parse_fin(wire)?
+    parse_statement_fin(fin)?
+}
+
+/// Strictly parses a SWIFT MT940 Customer Statement from FIN wire bytes.
+pub fn parse_mt940(wire: [u8]) -> Mt940Statement fails { Error } {
+    let stmt: Mt940Statement = parse_statement(wire)?
+    match stmt.kind {
+        .Mt940 => stmt
+        .Mt950 => fail Error.UnsupportedMessageType
+    }
+}
+
+/// Strictly parses a SWIFT MT950 Statement Message from FIN wire bytes.
+pub fn parse_mt950(wire: [u8]) -> Mt940Statement fails { Error } {
+    let stmt: Mt940Statement = parse_statement(wire)?
+    match stmt.kind {
+        .Mt950 => stmt
+        .Mt940 => fail Error.UnsupportedMessageType
+    }
+}
+
+/// Builds a validated `FinMessage` from a typed `Mt940Statement`, verifying balance conservation.
+pub fn build_statement(stmt: Mt940Statement) -> FinMessage fails { Error } {
+    let expected_mt: str = match stmt.kind {
+        .Mt940 => "940"
+        .Mt950 => "950"
+    }
+    if stmt.block2.msg_type() != expected_mt {
+        fail Error.UnsupportedMessageType
+    }
+    validate_swift_ref(stmt.transaction_ref)?
+    validate_len_range(stmt.account_id.len(), 1, 35)?
+    validate_statement_number(stmt.statement_number)?
+    verify_statement_balance(stmt)?
+
+    let fields: Vec<TagField> = []
+    fields.push(TagField { tag: "20", value: stmt.transaction_ref.clone() })
+    fields.push(TagField { tag: "25", value: stmt.account_id.clone() })
+    fields.push(TagField { tag: "28C", value: stmt.statement_number.clone() })
+
+    let (t60, v60) = format_balance(stmt.opening_balance, "60")?
+    fields.push(TagField { tag: t60, value: v60 })
+
+    let exp: u8 = stmt.opening_balance.amount.minor_exponent
+    for i in 0..stmt.lines.len() {
+        let ln: StatementLine = stmt.lines[i]
+        let v61: str = format_statement_line(ln, exp)?
+        fields.push(TagField { tag: "61", value: v61 })
+        if ln.narrative is .Some(narr) {
+            match stmt.kind {
+                .Mt950 => { fail Error.InvalidField }
+                .Mt940 => {}
+            }
+            validate_bounded_lines(narr, 6, 65)?
+            fields.push(TagField { tag: "86", value: narr.clone() })
+        }
+    }
+
+    let (t62, v62) = format_balance(stmt.closing_balance, "62")?
+    fields.push(TagField { tag: t62, value: v62 })
+
+    FinMessage {
+        block1: stmt.block1.clone(),
+        block2: stmt.block2.clone(),
+        block3: stmt.block3.clone(),
+        block4: Block4 { fields },
+        block5: stmt.block5.clone(),
+    }
+}
+
+/// Validates and serializes a typed `Mt940Statement` into canonical SWIFT FIN wire bytes.
+pub fn serialize_statement(stmt: Mt940Statement) -> Vec<u8> fails { Error } {
+    let fin: FinMessage = build_statement(stmt)?
+    serialize_fin(fin)?
+}
+
+priv fn normalize_remittance(rem: str) -> str {
+    let b: [u8] = rem
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len())
+    for i in 0..b.len() {
+        if b[i] == '\n' {
+            out.push_byte(' ')
+        } else {
+            out.push_byte(b[i])
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Deterministic CBPR+ mapping from a parsed SWIFT MT103 into an ISO 20022 `pacs.008` projection.
+///
+/// Mapping rules:
+/// - `msg_id`: Block 3 `{108:MUR}` when present, else `:20:` transaction reference.
+/// - `end_to_end_id`: `:20:` transaction reference.
+/// - `uetr`: Block 3 `{121:UETR}` (strictly validated RFC 4122 UUIDv4) when present.
+/// - `settlement_date`: `:32A:` `YYMMDD` converted to ISO 8601 `YYYY-MM-DD`.
+/// - `currency` & `amount_minor`: `:32A:` ISO 4217 currency and exact integer minor units.
+/// - `charge_bearer`: `:71A:` mapped as `OUR → DEBT`, `BEN → CRED`, `SHA → SHAR`.
+/// - `debtor_bic` / `creditor_bic`: `:50A:`/`:59A:` BIC when present, else 11-char BIC derived from sender/receiver LT.
+/// - `debtor_name` / `creditor_name`: primary name line from `:50K:`/`:50F:` and `:59:`/`:59F:`.
+/// - `remittance_info`: `:70:` with line breaks normalized to single spaces.
+pub fn mt103_to_pacs008(mt: Mt103) -> Mt103ToPacs008 fails { Error } {
+    let settlement_date: str = yymmdd_to_iso_date(mt.value_date)?
+    validate_currency_amount(mt.settlement_amount)?
+
+    let msg_id: str = if mt.block3 is .Some(b3) {
+        b3.mur() ?? mt.transaction_ref.clone()
+    } else {
+        mt.transaction_ref.clone()
+    }
+
+    let uetr: Option<str> = if mt.block3 is .Some(b3) {
+        if b3.uetr() is .Some(u) {
+            validate_uetr(u)?
+            .Some(u)
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+
+    let (sender_lt, receiver_lt): (str, str) = match mt.block2 {
+        .Input(inp) => (mt.block1.lt_address.clone(), inp.receiver_lt.clone())
+        .Output(o) => {
+            validate_mir(o.mir)?
+            let mir_b: [u8] = o.mir
+            (slice_str(mir_b[6..18], Error.InvalidBlock2)?, mt.block1.lt_address.clone())
+        }
+    }
+
+    let debtor_bic: str = if mt.ordering_customer.bic is .Some(b) {
+        validate_bic(b)?
+        b.clone()
+    } else {
+        lt_to_bic11(sender_lt)?
+    }
+
+    let creditor_bic: str = if mt.beneficiary_customer.bic is .Some(b) {
+        validate_bic(b)?
+        b.clone()
+    } else {
+        lt_to_bic11(receiver_lt)?
+    }
+
+    let remittance_info: Option<str> = if mt.remittance_info is .Some(r) {
+        .Some(normalize_remittance(r))
+    } else {
+        .None
+    }
+
+    Mt103ToPacs008 {
+        msg_id,
+        end_to_end_id: mt.transaction_ref.clone(),
+        uetr,
+        settlement_date,
+        currency: mt.settlement_amount.currency.clone(),
+        amount_minor: mt.settlement_amount.amount_minor,
+        charge_bearer: mt.charge_details.to_pacs008_code(),
+        debtor_bic,
+        creditor_bic,
+        debtor_name: mt.ordering_customer.primary_name(),
+        creditor_name: mt.beneficiary_customer.primary_name(),
+        remittance_info,
+    }
+}

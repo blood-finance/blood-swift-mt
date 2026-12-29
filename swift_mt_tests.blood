@@ -1,0 +1,1316 @@
+namespace blood_swift_mt
+
+// =============================================================================
+// Helpers & Golden Fixtures
+// =============================================================================
+
+priv fn sample_block1() -> Block1 {
+    Block1 {
+        app_id: AppId.Fin,
+        service_id: "01",
+        lt_address: "CHASUS33AXXX",
+        session_number: "0001",
+        sequence_number: "000042",
+    }
+}
+
+priv fn sample_block2_input(mt: str) -> Block2 {
+    Block2.Input(Block2Input {
+        msg_type: mt.clone(),
+        receiver_lt: "DEUTDEFFXXXX",
+        priority: Priority.Normal,
+        delivery_monitoring: .Some("3"),
+        obsolescence_period: .Some("003"),
+    })
+}
+
+priv fn sample_block2_output(mt: str) -> Block2 {
+    Block2.Output(Block2Output {
+        msg_type: mt.clone(),
+        input_time: "1205",
+        mir: "261229CHASUS33AXXX0001000042",
+        output_date: "261229",
+        output_time: "1206",
+        priority: Priority.Normal,
+    })
+}
+
+priv fn sample_block3() -> Block3 {
+    Block3 {
+        tags: [
+            SubTag { tag: "108", value: "MUR202612290001" },
+            SubTag { tag: "111", value: "001" },
+            SubTag { tag: "119", value: "STP" },
+            SubTag { tag: "121", value: "97ed4827-7b6f-4491-a06f-b548d5a7512d" },
+        ],
+    }
+}
+
+priv fn sample_block5() -> Block5 {
+    Block5 {
+        tags: [
+            SubTag { tag: "CHK", value: "1234567890AB" },
+            SubTag { tag: "MAC", value: "DEADBEEF" },
+            SubTag { tag: "PDE", value: "" },
+            SubTag { tag: "TNG", value: "" },
+        ],
+    }
+}
+
+priv fn golden_mt103_str() -> str {
+    "{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN3003}{3:{108:MUR202612290001}{111:001}{119:STP}{121:97ed4827-7b6f-4491-a06f-b548d5a7512d}}{4:\r\n:20:PAY202612290001\r\n:23B:CRED\r\n:32A:261229EUR125000,50\r\n:33B:USD135000,00\r\n:50K:/US1234567890\r\nACME HOLDINGS INC\r\n100 WALL STREET\r\nNEW YORK NY\r\n:59:/DE89370400440532013000\r\nEURO SUPPLIER GMBH\r\nFRANKFURT AM MAIN\r\n:70:INV 2026-8841\r\nSETTLEMENT TRANCHE 1\r\n:71A:SHA\r\n-}{5:{CHK:1234567890AB}}"
+}
+
+priv fn golden_mt940_str() -> str {
+    "{1:F01DEUTDEFFXXXX0002000100}{2:O9400800261229DEUTDEFFXXXX00020001002612290801N}{4:\r\n:20:STMT20261229\r\n:25:DE89370400440532013000\r\n:28C:00042/001\r\n:60F:C261228EUR10000,00\r\n:61:2612291229CR2500,50NTRFCUSTREF001//BANKREF001\r\nSEPA CREDIT\r\n:86:PAYMENT FROM ACME CORP\r\nINV 1001\r\n:61:261229D1000,25FCHGFEE001\r\n:61:2612291229RC200,00NTRFREV001\r\n:61:261229RD50,75NTRFREV002//BR002\r\n:62F:C261229EUR11351,00\r\n-}"
+}
+
+priv fn golden_mt950_str() -> str {
+    "{1:F01CHASUS33AXXX0003000200}{2:I950DEUTDEFFXXXXN}{4:\n:20:STMT950-01\n:25:US99887766\n:28C:00123\n:60M:C261228JPY50000,\n:61:261229C15000,S103REF-A\n:61:261229D5000,NTRFREF-B//BK-B\n:62M:C261229JPY60000,\n-}"
+}
+
+// =============================================================================
+// 1. Exact SWIFT Comma-Decimal Amount & Currency Exponent Tests
+// =============================================================================
+
+test "SWIFT comma-decimal exact parsing, formatting, currency exponents, and overflow bounds" {
+    // Currency minor-unit exponents: 0, 2, 3 and unknown rejections
+    assert currency_exponent("JPY")? == 0u8
+    assert currency_exponent("KRW")? == 0u8
+    assert currency_exponent("USD")? == 2u8
+    assert currency_exponent("EUR")? == 2u8
+    assert currency_exponent("GBP")? == 2u8
+    assert currency_exponent("AUD")? == 2u8
+    assert currency_exponent("KWD")? == 3u8
+    assert currency_exponent("BHD")? == 3u8
+    assert currency_exponent("OMR")? == 3u8
+    assert (try currency_exponent("ZZZ")) == .Err(Error.InvalidCurrency)
+    assert (try currency_exponent("US")) == .Err(Error.InvalidCurrency)
+    assert (try currency_exponent("usd")) == .Err(Error.InvalidCurrency)
+
+    // Exact parsing across 0, 2, 3, and 6 exponents
+    assert parse_swift_amount("1234,50", 2u8)? == 123_450
+    assert parse_swift_amount("1234,5", 2u8)? == 123_450
+    assert parse_swift_amount("1000,", 2u8)? == 100_000
+    assert parse_swift_amount("0,05", 2u8)? == 5
+    assert parse_swift_amount("0,00", 2u8)? == 0
+    assert parse_swift_amount("0,", 2u8)? == 0
+    assert parse_swift_amount("10000,", 0u8)? == 10_000
+    assert parse_swift_amount("0,", 0u8)? == 0
+    assert parse_swift_amount("12,345", 3u8)? == 12_345
+    assert parse_swift_amount("12,3", 3u8)? == 12_300
+    assert parse_swift_amount("0,001", 3u8)? == 1
+    assert parse_swift_amount("1,000001", 6u8)? == 1_000_001
+
+    // Canonical formatting and roundtrip
+    assert format_swift_amount(123_450, 2u8)? == "1234,50"
+    assert format_swift_amount(5, 2u8)? == "0,05"
+    assert format_swift_amount(0, 2u8)? == "0,00"
+    assert format_swift_amount(10_000, 0u8)? == "10000,"
+    assert format_swift_amount(0, 0u8)? == "0,"
+    assert format_swift_amount(5, 3u8)? == "0,005"
+    assert format_swift_amount(100, 2u8)? == "1,00"
+    assert format_swift_amount(99, 2u8)? == "0,99"
+    assert (try format_swift_amount(100, 7u8)) == .Err(Error.InvalidAmount)
+
+    // Exact u64::MAX boundary & overflow detection (digit mul, digit add, and scale padding)
+    assert parse_swift_amount("18446744073709551615,", 0u8)? == std.u64.MAX
+    assert format_swift_amount(std.u64.MAX, 0u8)? == "18446744073709551615,"
+    assert parse_swift_amount("184467440737095516,15", 2u8)? == std.u64.MAX
+    assert (try parse_swift_amount("18446744073709551616,", 0u8)) == .Err(Error.Overflow)
+    assert (try parse_swift_amount("99999999999999999999,", 0u8)) == .Err(Error.Overflow)
+    assert (try parse_swift_amount("184467440737095517,", 2u8)) == .Err(Error.Overflow)
+    assert (try parse_swift_amount("184467440737095516,2", 2u8)) == .Err(Error.Overflow)
+
+    // Syntax rejections: dot, missing comma, empty mantissa, spaces, signs, excess frac digits, bad exp
+    let bad_amounts: Vec<str> = [
+        "", ",", "0", "1000", "1234.50", ",50", ",0", "1,2,3",
+        " 10,00", "10,00 ", "+10,00", "-10,00", "10,005", "10,a0", "a,00",
+    ]
+    for s in bad_amounts {
+        assert (try parse_swift_amount(s, 2u8)) == .Err(Error.InvalidAmount)
+    }
+    assert (try parse_swift_amount("100,5", 0u8)) == .Err(Error.InvalidAmount)
+    assert (try parse_swift_amount("10,1234", 3u8)) == .Err(Error.InvalidAmount)
+    assert (try parse_swift_amount("10,00", 7u8)) == .Err(Error.InvalidAmount)
+}
+
+// =============================================================================
+// 2. Identifiers, UETR, BIC, LT Address, Date & Time Validators
+// =============================================================================
+
+test "BIC, LT address, UETR RFC 4122 v4, YYMMDD pivot/leap-year, MMDD, and HHMM validation" {
+    // BIC8, BIC11, LT12, lt_to_bic11
+    validate_bic("CHASUS33")?
+    validate_bic("CHASUS33XXX")?
+    validate_bic("A1B2DE99B12")?
+    assert (try validate_bic("CHASUS3")) == .Err(Error.InvalidLtAddress)
+    assert (try validate_bic("CHASUS33XX")) == .Err(Error.InvalidLtAddress)
+    assert (try validate_bic("CHASUS33XXXX")) == .Err(Error.InvalidLtAddress)
+    assert (try validate_bic("CHAS1S33")) == .Err(Error.InvalidLtAddress)
+    assert (try validate_bic("CHASU133")) == .Err(Error.InvalidLtAddress)
+    assert (try validate_bic("chasus33")) == .Err(Error.InvalidLtAddress)
+    assert (try validate_bic("CH-SUS33")) == .Err(Error.InvalidLtAddress)
+    assert (try validate_bic("CHASUS3-")) == .Err(Error.InvalidLtAddress)
+
+    validate_lt_address("CHASUS33AXXX")?
+    assert lt_to_bic11("CHASUS33AXXX")? == "CHASUS33XXX"
+    assert (try validate_lt_address("CHASUS33XXX")) == .Err(Error.InvalidLtAddress)
+    assert (try validate_lt_address("CHASUS33AXX-")) == .Err(Error.InvalidLtAddress)
+    assert (try validate_lt_address("CHASUS33aXXX")) == .Err(Error.InvalidLtAddress)
+
+    // UETR strict RFC 4122 UUIDv4
+    validate_uetr("97ed4827-7b6f-4491-806f-b548d5a7512d")?
+    validate_uetr("97ed4827-7b6f-4491-906f-b548d5a7512d")?
+    validate_uetr("97ed4827-7b6f-4491-a06f-b548d5a7512d")?
+    validate_uetr("97ed4827-7b6f-4491-b06f-b548d5a7512d")?
+    // Wrong length, wrong dash positions, wrong version, wrong variant, uppercase hex, non-hex
+    let bad_uetrs: Vec<str> = [
+        "97ed4827-7b6f-4491-a06f-b548d5a7512",
+        "97ed4827-7b6f-4491-a06f-b548d5a7512dd",
+        "97ed4827X7b6f-4491-a06f-b548d5a7512d",
+        "97ed4827-7b6fX4491-a06f-b548d5a7512d",
+        "97ed4827-7b6f-4491Xa06f-b548d5a7512d",
+        "97ed4827-7b6f-4491-a06fXb548d5a7512d",
+        "97ed4827-7b6f-3491-a06f-b548d5a7512d",
+        "97ed4827-7b6f-5491-a06f-b548d5a7512d",
+        "97ed4827-7b6f-4491-706f-b548d5a7512d",
+        "97ed4827-7b6f-4491-c06f-b548d5a7512d",
+        "97ED4827-7b6f-4491-a06f-b548d5a7512d",
+        "97gd4827-7b6f-4491-a06f-b548d5a7512d",
+    ]
+    for u in bad_uetrs {
+        assert (try validate_uetr(u)) == .Err(Error.InvalidUetr)
+    }
+
+    // YYMMDD dates: century pivot (79 -> 2079, 80 -> 1980), leap years, month lengths
+    assert yymmdd_to_iso_date("000229")? == "2000-02-29"
+    assert yymmdd_to_iso_date("240229")? == "2024-02-29"
+    assert yymmdd_to_iso_date("791231")? == "2079-12-31"
+    assert yymmdd_to_iso_date("800101")? == "1980-01-01"
+    assert yymmdd_to_iso_date("990430")? == "1999-04-30"
+    assert yymmdd_to_iso_date("260630")? == "2026-06-30"
+    assert yymmdd_to_iso_date("260930")? == "2026-09-30"
+    assert yymmdd_to_iso_date("261130")? == "2026-11-30"
+    assert (try validate_yymmdd("250229")) == .Err(Error.InvalidDate)
+    assert (try validate_yymmdd("260431")) == .Err(Error.InvalidDate)
+    assert (try validate_yymmdd("260001")) == .Err(Error.InvalidDate)
+    assert (try validate_yymmdd("261301")) == .Err(Error.InvalidDate)
+    assert (try validate_yymmdd("260100")) == .Err(Error.InvalidDate)
+    assert (try validate_yymmdd("260132")) == .Err(Error.InvalidDate)
+    assert (try validate_yymmdd("26011")) == .Err(Error.InvalidDate)
+    assert (try validate_yymmdd("26011A")) == .Err(Error.InvalidDate)
+
+    // MMDD and HHMM
+    validate_mmdd("0101")?
+    validate_mmdd("0229")?
+    validate_mmdd("1231")?
+    assert (try validate_mmdd("0230")) == .Err(Error.InvalidDate)
+    assert (try validate_mmdd("0010")) == .Err(Error.InvalidDate)
+    assert (try validate_mmdd("1301")) == .Err(Error.InvalidDate)
+    assert (try validate_mmdd("0100")) == .Err(Error.InvalidDate)
+    assert (try validate_mmdd("011")) == .Err(Error.InvalidDate)
+    assert (try validate_mmdd("011A")) == .Err(Error.InvalidDate)
+
+    validate_hhmm("0000")?
+    validate_hhmm("2359")?
+    assert (try validate_hhmm("2400")) == .Err(Error.InvalidBlock2)
+    assert (try validate_hhmm("1260")) == .Err(Error.InvalidBlock2)
+    assert (try validate_hhmm("123")) == .Err(Error.InvalidBlock2)
+    assert (try validate_hhmm("123A")) == .Err(Error.InvalidBlock2)
+}
+
+// =============================================================================
+// 3. FIN Envelope Block 1–5 Parser, Serializer & Framing Failure Tests
+// =============================================================================
+
+test "FIN Blocks 1-5 parsing, Block 2 I/O variants, Block 3/5 helpers, and strict framing rejections" {
+    // Parse golden MT103 envelope and verify every block accessor
+    let fin: FinMessage = parse_fin_str(golden_mt103_str())?
+    assert fin.block1 == sample_block1()
+    assert fin.block2 == sample_block2_input("103")
+    assert fin.block2.msg_type() == "103"
+    assert fin.block3 is .Some(_)
+    if fin.block3 is .Some(b3) {
+        assert b3.mur() == .Some("MUR202612290001")
+        assert b3.service_type() == .Some("001")
+        assert b3.validation_flag() == .Some("STP")
+        assert b3.uetr() == .Some("97ed4827-7b6f-4491-a06f-b548d5a7512d")
+        assert b3.get("999") == .None
+    }
+    assert fin.block4.first_field("20") == .Some("PAY202612290001")
+    assert fin.block4.first_field("99") == .None
+    assert fin.block4.fields_with_tag("71A").len() == 1
+    assert fin.block5 is .Some(_)
+    if fin.block5 is .Some(b5) {
+        assert b5.get("CHK") == .Some("1234567890AB")
+        assert b5.get("MAC") == .None
+    }
+
+    // Roundtrip serialization matches canonical bytes
+    let wire: Vec<u8> = serialize_fin(fin)?
+    let fin2: FinMessage = parse_fin(wire)?
+    assert fin2 == fin
+
+    // Exact prefix truncation at EVERY offset of a Block 1-4 message must fail cleanly
+    let fin_no_b5: FinMessage = FinMessage {
+        block1: fin.block1.clone(),
+        block2: fin.block2.clone(),
+        block3: fin.block3.clone(),
+        block4: fin.block4.clone(),
+        block5: .None,
+    }
+    let wire_no_b5: Vec<u8> = serialize_fin(fin_no_b5)?
+    for cut in 0..wire_no_b5.len() {
+        assert (try parse_fin(wire_no_b5[0..cut])).is_err()
+    }
+    // Truncation anywhere inside Block 5 must also fail cleanly
+    for cut in (wire_no_b5.len() + 1)..wire.len() {
+        assert (try parse_fin(wire[0..cut])).is_err()
+    }
+
+    // Trailing garbage after Block 4 and after Block 5 rejected
+    let with_tail: Vec<u8> = wire.clone()
+    with_tail.push('X')
+    assert (try parse_fin(with_tail)) == .Err(Error.InvalidBlock)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{4:\r\n:20:ABC\r\n-}X")) == .Err(Error.InvalidBlock)
+
+    // AppId variants (F, A, L), service IDs (01, 21), Priority variants (S, U, N), Block 2 I lengths 17/18/21 & O
+    for app in [AppId.Fin, AppId.Gpa, AppId.Login] {
+        for svc in ["01", "21"] {
+            for prio in [Priority.System, Priority.Urgent, Priority.Normal] {
+                let m: FinMessage = FinMessage {
+                    block1: Block1 {
+                        app_id: app,
+                        service_id: svc.clone(),
+                        lt_address: "CHASUS33AXXX",
+                        session_number: "0001",
+                        sequence_number: "000001",
+                    },
+                    block2: Block2.Input(Block2Input {
+                        msg_type: "103",
+                        receiver_lt: "DEUTDEFFXXXX",
+                        priority: prio,
+                        delivery_monitoring: .None,
+                        obsolescence_period: .None,
+                    }),
+                    block3: .None,
+                    block4: Block4 { fields: [TagField { tag: "20", value: "REF1" }] },
+                    block5: .Some(sample_block5()),
+                }
+                let enc: Vec<u8> = serialize_fin(m)?
+                assert parse_fin(enc)? == m
+            }
+        }
+    }
+
+    // Block 2 Input with delivery monitoring only (18 bytes) and all dm codes 1/2/3
+    for dm in ["1", "2", "3"] {
+        let m_dm: FinMessage = FinMessage {
+            block1: sample_block1(),
+            block2: Block2.Input(Block2Input {
+                msg_type: "103",
+                receiver_lt: "DEUTDEFFXXXX",
+                priority: Priority.Urgent,
+                delivery_monitoring: .Some(dm.clone()),
+                obsolescence_period: .None,
+            }),
+            block3: .None,
+            block4: Block4 { fields: [TagField { tag: "20", value: "REF1" }] },
+            block5: .None,
+        }
+        assert parse_fin(serialize_fin(m_dm)?)? == m_dm
+    }
+
+    // Block 2 Output (47 bytes)
+    let m_out: FinMessage = FinMessage {
+        block1: sample_block1(),
+        block2: sample_block2_output("103"),
+        block3: .Some(sample_block3()),
+        block4: Block4 { fields: [TagField { tag: "20", value: "REF1" }] },
+        block5: .None,
+    }
+    assert parse_fin(serialize_fin(m_out)?)? == m_out
+
+    // Block ordering, brace depth, stray closing brace, invalid block IDs
+    assert (try parse_fin_str("}")) == .Err(Error.UnbalancedBraces)
+    assert (try parse_fin_str("X{1:F01CHASUS33AXXX0001000042}")) == .Err(Error.InvalidBlock)
+    assert (try parse_fin_str("{6:abc}")) == .Err(Error.InvalidBlock)
+    assert (try parse_fin_str("{0:abc}")) == .Err(Error.InvalidBlock)
+    assert (try parse_fin_str("{1Xabc}")) == .Err(Error.InvalidBlock)
+    assert (try parse_fin_str("{2:I103DEUTDEFFXXXXN}{1:F01CHASUS33AXXX0001000042}")) == .Err(Error.InvalidBlock1)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock2)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{5:{TNG:}}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:{108:A}}{3:{108:B}}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{4:\r\n:20:A\r\n-}{4:\r\n:20:B\r\n-}")) == .Err(Error.InvalidBlock5)
+
+    // Nested brace depth violations
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000{42}}")) == .Err(Error.UnbalancedBraces)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:{{108:A}}}{4:\r\n:20:A\r\n-}")) == .Err(Error.UnbalancedBraces)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{4:\r\n:20:A{B\r\n-}")) == .Err(Error.UnbalancedBraces)
+
+    // Block 1 rejections
+    assert (try parse_fin_str("{1:X01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock1)
+    assert (try parse_fin_str("{1:F02CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock1)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX000100004}{2:I103DEUTDEFFXXXXN}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock1)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX000A000042}{2:I103DEUTDEFFXXXXN}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock1)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX000100004A}{2:I103DEUTDEFFXXXXN}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock1)
+
+    // Block 2 rejections (direction, lengths 16/19/20/22, bad priority, bad dm, bad obs, bad Output MIR/time/date)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock2)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:X103DEUTDEFFXXXXN}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock2)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN30}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock2)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXZ}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock2)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN4}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock2)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN300A}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock2)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:O1031205261229CHASUS33AXXX00010000422612291206}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock2)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:O1032405261229CHASUS33AXXX00010000422612291206N}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock2)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:O1031205261329CHASUS33AXXX00010000422612291206N}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock2)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:O1031205261229CHASUS33AXXX00010000422613291206N}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock2)
+
+    // Block 3 rejections (empty, duplicate, bad tag, bad UETR, bad 108/111/119)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock3)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:{108:A}{108:B}}{4:\r\n:20:A\r\n-}")) == .Err(Error.DuplicateField)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:{121:not-a-uuid}}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidUetr)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:{108:12345678901234567}}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock3)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:{111:01}}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock3)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:{119:stp}}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock3)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:{119:TOOLONGFLAG}}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock3)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:X{108:A}}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock3)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:{108}}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock3)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:{10:A}}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock3)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:{108:}}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock3)
+
+    // Block 4 rejections: missing leading newline, missing -}, empty, embedded : ambiguity, - continuation, bare \r, blank line, control char
+    let b12: str = "{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}"
+    assert (try parse_fin_str("${b12}{4::20:A\r\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\r\n}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r\n\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\r\n\r\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\r\n:bad_colon_line\r\n-}")) == .Err(Error.InvalidTag)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\r\n-DASHLINE\r\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r\nNOTATAG\r\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:\r\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r\n:23B:\r\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\rB\r\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\tB\r\n-}")) == .Err(Error.InvalidBlock4)
+
+    // Block 5 rejections (invalid CHK/MAC length or lowercase hex, duplicate, bad key)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\r\n-}{5:{CHK:1234}}")) == .Err(Error.InvalidBlock5)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\r\n-}{5:{CHK:1234567890ab}}")) == .Err(Error.InvalidBlock5)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\r\n-}{5:{MAC:1234567}}")) == .Err(Error.InvalidBlock5)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\r\n-}{5:{MAC:deadbeef}}")) == .Err(Error.InvalidBlock5)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\r\n-}{5:{123:ABC}}")) == .Err(Error.InvalidBlock5)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\r\n-}{5:{CH:ABC}}")) == .Err(Error.InvalidBlock5)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\r\n-}{5:{TNG:}{TNG:}}")) == .Err(Error.DuplicateField)
+
+    // MAX_FIN_BYTES enforcement
+    let huge: std.bytes.Bytes = std.bytes.Bytes.with_capacity(MAX_FIN_BYTES + 1)
+    for _ in 0..MAX_FIN_BYTES + 1 {
+        huge.push_byte('A')
+    }
+    assert (try parse_fin(huge)) == .Err(Error.MaxBytesExceeded)
+
+    // Serializer validation catches malformed programmatic FinMessages
+    let bad_obs_only: FinMessage = FinMessage {
+        block1: sample_block1(),
+        block2: Block2.Input(Block2Input {
+            msg_type: "103",
+            receiver_lt: "DEUTDEFFXXXX",
+            priority: Priority.Normal,
+            delivery_monitoring: .None,
+            obsolescence_period: .Some("003"),
+        }),
+        block3: .None,
+        block4: Block4 { fields: [TagField { tag: "20", value: "REF1" }] },
+        block5: .None,
+    }
+    assert (try serialize_fin(bad_obs_only)) == .Err(Error.InvalidBlock2)
+
+    let bad_b4_cont: FinMessage = FinMessage {
+        block1: sample_block1(),
+        block2: sample_block2_input("103"),
+        block3: .None,
+        block4: Block4 { fields: [TagField { tag: "70", value: "LINE1\n:20:INJECTED" }] },
+        block5: .None,
+    }
+    assert (try serialize_fin(bad_b4_cont)) == .Err(Error.InvalidBlock4)
+
+    let bad_b4_dash: FinMessage = FinMessage {
+        block1: sample_block1(),
+        block2: sample_block2_input("103"),
+        block3: .None,
+        block4: Block4 { fields: [TagField { tag: "70", value: "LINE1\n-INJECTED" }] },
+        block5: .None,
+    }
+    assert (try serialize_fin(bad_b4_dash)) == .Err(Error.InvalidBlock4)
+
+    assert (try validate_block4_tag("2")) == .Err(Error.InvalidTag)
+    assert (try validate_block4_tag("20a")) == .Err(Error.InvalidTag)
+    assert (try validate_block4_tag("20AA")) == .Err(Error.InvalidTag)
+    assert (try validate_block4_tag("A0")) == .Err(Error.InvalidTag)
+}
+
+// =============================================================================
+// 4. Typed MT103 Codec & CBPR+ MT103 -> pacs.008 Mapping Tests
+// =============================================================================
+
+test "MT103 golden parse, party options (50A/K/F & 59/A/F), roundtrip, and CBPR+ pacs.008 mapping" {
+    let wire: [u8] = golden_mt103_str()
+    let mt: Mt103 = parse_mt103(wire)?
+    assert mt.transaction_ref == "PAY202612290001"
+    assert mt.bank_operation_code == BankOperationCode.Cred
+    assert mt.value_date == "261229"
+    assert mt.settlement_amount == CurrencyAmount { currency: "EUR", amount_minor: 12_500_050, minor_exponent: 2u8 }
+    assert mt.instructed_amount == .Some(CurrencyAmount { currency: "USD", amount_minor: 13_500_000, minor_exponent: 2u8 })
+    assert mt.ordering_customer.option == PartyOption.OptionK
+    assert mt.ordering_customer.account == .Some("US1234567890")
+    assert mt.ordering_customer.primary_name() == .Some("ACME HOLDINGS INC")
+    assert mt.beneficiary_customer.option == PartyOption.OptionK
+    assert mt.beneficiary_customer.account == .Some("DE89370400440532013000")
+    assert mt.beneficiary_customer.primary_name() == .Some("EURO SUPPLIER GMBH")
+    assert mt.remittance_info == .Some("INV 2026-8841\nSETTLEMENT TRANCHE 1")
+    assert mt.charge_details == ChargeDetails.Sha
+
+    // Full roundtrip: Mt103 -> wire -> Mt103
+    let re_wire: Vec<u8> = serialize_mt103(mt)?
+    assert parse_mt103(re_wire)? == mt
+
+    // Deterministic CBPR+ MT103 -> pacs.008 projection (Block 2 Input)
+    let p8: Mt103ToPacs008 = mt103_to_pacs008(mt)?
+    assert p8 == Mt103ToPacs008 {
+        msg_id: "MUR202612290001",
+        end_to_end_id: "PAY202612290001",
+        uetr: .Some("97ed4827-7b6f-4491-a06f-b548d5a7512d"),
+        settlement_date: "2026-12-29",
+        currency: "EUR",
+        amount_minor: 12_500_050,
+        charge_bearer: "SHAR",
+        debtor_bic: "CHASUS33XXX",
+        creditor_bic: "DEUTDEFFXXX",
+        debtor_name: .Some("ACME HOLDINGS INC"),
+        creditor_name: .Some("EURO SUPPLIER GMBH"),
+        remittance_info: .Some("INV 2026-8841 SETTLEMENT TRANCHE 1"),
+    }
+
+    // Option A (:50A: with account & :59A: without account) + Block 2 Output + OUR -> DEBT + no Block 3
+    let mt_a: Mt103 = Mt103 {
+        block1: Block1 {
+            app_id: AppId.Fin,
+            service_id: "01",
+            lt_address: "DEUTDEFFXXXX",
+            session_number: "0001",
+            sequence_number: "000099",
+        },
+        block2: sample_block2_output("103"),
+        block3: .None,
+        block5: .None,
+        transaction_ref: "REF-OPT-A",
+        bank_operation_code: BankOperationCode.Spri,
+        value_date: "261229",
+        settlement_amount: CurrencyAmount { currency: "KWD", amount_minor: 500_125, minor_exponent: 3u8 },
+        instructed_amount: .None,
+        ordering_customer: Party {
+            option: PartyOption.OptionA,
+            account: .Some("ACC123"),
+            bic: .Some("BOFAUS3NXXX"),
+            lines: [],
+        },
+        beneficiary_customer: Party {
+            option: PartyOption.OptionA,
+            account: .None,
+            bic: .Some("BARCGB22"),
+            lines: [],
+        },
+        remittance_info: .None,
+        charge_details: ChargeDetails.Our,
+    }
+    let mt_a_rt: Mt103 = parse_mt103(serialize_mt103(mt_a)?)?
+    assert mt_a_rt == mt_a
+    let p8_a: Mt103ToPacs008 = mt103_to_pacs008(mt_a_rt)?
+    assert p8_a.msg_id == "REF-OPT-A"
+    assert p8_a.end_to_end_id == "REF-OPT-A"
+    assert p8_a.uetr == .None
+    assert p8_a.charge_bearer == "DEBT"
+    assert p8_a.debtor_bic == "BOFAUS3NXXX"
+    assert p8_a.creditor_bic == "BARCGB22"
+    assert p8_a.debtor_name == .None
+    assert p8_a.creditor_name == .None
+    assert p8_a.remittance_info == .None
+
+    // Option F (:50F: & :59F: with 1/ prefix stripping) + Block 2 Output fallback BICs + BEN -> CRED
+    let mt_f: Mt103 = Mt103 {
+        block1: Block1 {
+            app_id: AppId.Fin,
+            service_id: "01",
+            lt_address: "DEUTDEFFXXXX",
+            session_number: "0001",
+            sequence_number: "000100",
+        },
+        block2: sample_block2_output("103"),
+        block3: .Some(Block3 { tags: [SubTag { tag: "119", value: "STP" }] }),
+        block5: .None,
+        transaction_ref: "REF-OPT-F",
+        bank_operation_code: BankOperationCode.Sstd,
+        value_date: "991231",
+        settlement_amount: CurrencyAmount { currency: "JPY", amount_minor: 500_000, minor_exponent: 0u8 },
+        instructed_amount: .None,
+        ordering_customer: Party {
+            option: PartyOption.OptionF,
+            account: .Some("/123456789"),
+            bic: .None,
+            lines: ["1/GLOBAL TREASURY LTD", "2/10 MARKET ST", "3/US/NEW YORK"],
+        },
+        beneficiary_customer: Party {
+            option: PartyOption.OptionF,
+            account: .Some("ARNU/DE/98765"),
+            bic: .None,
+            lines: ["1/BERLIN TECH GMBH", "3/DE/BERLIN"],
+        },
+        remittance_info: .Some("SINGLE LINE REMIT"),
+        charge_details: ChargeDetails.Ben,
+    }
+    let mt_f_rt: Mt103 = parse_mt103(serialize_mt103(mt_f)?)?
+    assert mt_f_rt == mt_f
+    let p8_f: Mt103ToPacs008 = mt103_to_pacs008(mt_f_rt)?
+    assert p8_f.msg_id == "REF-OPT-F"
+    assert p8_f.uetr == .None
+    assert p8_f.settlement_date == "1999-12-31"
+    assert p8_f.charge_bearer == "CRED"
+    assert p8_f.debtor_bic == "CHASUS33XXX"
+    assert p8_f.creditor_bic == "DEUTDEFFXXX"
+    assert p8_f.debtor_name == .Some("GLOBAL TREASURY LTD")
+    assert p8_f.creditor_name == .Some("BERLIN TECH GMBH")
+    assert p8_f.remittance_info == .Some("SINGLE LINE REMIT")
+
+    // All :23B: variants parse and roundtrip
+    for code in [BankOperationCode.Cred, BankOperationCode.Crts, BankOperationCode.Spay, BankOperationCode.Spri, BankOperationCode.Sstd] {
+        assert BankOperationCode.parse(code.wire_code())? == code
+    }
+    assert (try BankOperationCode.parse("XXXX")) == .Err(Error.InvalidField)
+    assert (try ChargeDetails.parse("XXX")) == .Err(Error.InvalidField)
+
+    // Negative MT103 tests: wrong MT type, missing required fields, duplicate fields, zero amount, bad :20:
+    let mt940_wire: [u8] = golden_mt940_str()
+    assert (try parse_mt103(mt940_wire)) == .Err(Error.UnsupportedMessageType)
+
+    let b12: str = "{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}"
+    // Missing :71A:
+    assert (try parse_mt103("${b12}{4:\r\n:20:REF1\r\n:23B:CRED\r\n:32A:261229USD100,00\r\n:50K:ALICE\r\n:59:BOB\r\n-}")) == .Err(Error.MissingRequiredField)
+    // Duplicate :20:
+    assert (try parse_mt103("${b12}{4:\r\n:20:REF1\r\n:20:REF2\r\n:23B:CRED\r\n:32A:261229USD100,00\r\n:50K:ALICE\r\n:59:BOB\r\n:71A:SHA\r\n-}")) == .Err(Error.DuplicateField)
+    // Duplicate :50K: + :50A:
+    assert (try parse_mt103("${b12}{4:\r\n:20:REF1\r\n:23B:CRED\r\n:32A:261229USD100,00\r\n:50K:ALICE\r\n:50A:CHASUS33\r\n:59:BOB\r\n:71A:SHA\r\n-}")) == .Err(Error.DuplicateField)
+    // Zero settlement amount in :32A: and :33B: rejected
+    assert (try parse_mt103("${b12}{4:\r\n:20:REF1\r\n:23B:CRED\r\n:32A:261229USD0,00\r\n:50K:ALICE\r\n:59:BOB\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidAmount)
+    assert (try parse_mt103("${b12}{4:\r\n:20:REF1\r\n:23B:CRED\r\n:32A:261229USD10,00\r\n:33B:USD0,00\r\n:50K:ALICE\r\n:59:BOB\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidAmount)
+    // Bad :20: ref (leading slash, trailing slash, double slash, >16 chars)
+    assert (try parse_mt103("${b12}{4:\r\n:20:/REF1\r\n:23B:CRED\r\n:32A:261229USD10,00\r\n:50K:ALICE\r\n:59:BOB\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:REF1/\r\n:23B:CRED\r\n:32A:261229USD10,00\r\n:50K:ALICE\r\n:59:BOB\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:REF//1\r\n:23B:CRED\r\n:32A:261229USD10,00\r\n:50K:ALICE\r\n:59:BOB\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:12345678901234567\r\n:23B:CRED\r\n:32A:261229USD10,00\r\n:50K:ALICE\r\n:59:BOB\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    // Bad :50F: line prefix
+    assert (try parse_mt103("${b12}{4:\r\n:20:REF1\r\n:23B:CRED\r\n:32A:261229USD10,00\r\n:50F:/ACC\r\n9/BADPREFIX\r\n:59:BOB\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    // Too many :70: lines (>4)
+    assert (try parse_mt103("${b12}{4:\r\n:20:REF1\r\n:23B:CRED\r\n:32A:261229USD10,00\r\n:50K:ALICE\r\n:59:BOB\r\n:70:L1\r\nL2\r\nL3\r\nL4\r\nL5\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+}
+
+// =============================================================================
+// 5. Typed MT940 / MT950 Statement & Exact Balance Conservation Tests
+// =============================================================================
+
+test "MT940 and MT950 parsing, C/D/RC/RD balance conservation, mismatch rejection, and 128-bit safety" {
+    // Golden MT940:
+    // Opening: +10,000.00 EUR (1,000,000 minor)
+    // Line 1: C  +2,500.50 (funds_code = R) -> +250,050
+    // Line 2: D  -1,000.25                  -> -100,025
+    // Line 3: RC   -200.00 (reversal of credit) -> -20,000
+    // Line 4: RD    +50.75 (reversal of debit)  ->  +5,075
+    // Closing: 1,000,000 + 250,050 - 100,025 - 20,000 + 5,075 = 1,135,100 = C 11,351.00 EUR!
+    let w940: [u8] = golden_mt940_str()
+    let s940: Mt940Statement = parse_mt940(w940)?
+    assert s940.kind == StatementKind.Mt940
+    assert s940.transaction_ref == "STMT20261229"
+    assert s940.account_id == "DE89370400440532013000"
+    assert s940.statement_number == "00042/001"
+    assert s940.opening_balance.mark == BalanceMark.Credit
+    assert !s940.opening_balance.is_intermediate
+    assert s940.opening_balance.amount.amount_minor == 1_000_000
+    assert s940.lines.len() == 4
+    assert s940.lines[0].entry_date == .Some("1229")
+    assert s940.lines[0].mark == DebitCreditMark.Credit
+    assert s940.lines[0].funds_code == .Some("R")
+    assert s940.lines[0].amount_minor == 250_050
+    assert s940.lines[0].txn_type == "NTRF"
+    assert s940.lines[0].customer_ref == "CUSTREF001"
+    assert s940.lines[0].bank_ref == .Some("BANKREF001")
+    assert s940.lines[0].supplementary_details == .Some("SEPA CREDIT")
+    assert s940.lines[0].narrative == .Some("PAYMENT FROM ACME CORP\nINV 1001")
+    assert s940.lines[1].mark == DebitCreditMark.Debit
+    assert s940.lines[1].entry_date == .None
+    assert s940.lines[1].narrative == .None
+    assert s940.lines[2].mark == DebitCreditMark.ReversalCredit
+    assert s940.lines[3].mark == DebitCreditMark.ReversalDebit
+    assert s940.closing_balance.amount.amount_minor == 1_135_100
+    verify_statement_balance(s940)?
+
+    // Roundtrip MT940
+    let re940: Vec<u8> = serialize_statement(s940)?
+    assert parse_mt940(re940)? == s940
+    assert (try parse_mt950(re940)) == .Err(Error.UnsupportedMessageType)
+
+    // Golden MT950 with JPY (0 minor units) and intermediate balances (:60M:, :62M:) + \n line endings
+    let w950: [u8] = golden_mt950_str()
+    let s950: Mt940Statement = parse_mt950(w950)?
+    assert s950.kind == StatementKind.Mt950
+    assert s950.opening_balance.is_intermediate
+    assert s950.closing_balance.is_intermediate
+    assert s950.opening_balance.amount == CurrencyAmount { currency: "JPY", amount_minor: 50_000, minor_exponent: 0u8 }
+    assert s950.closing_balance.amount == CurrencyAmount { currency: "JPY", amount_minor: 60_000, minor_exponent: 0u8 }
+    assert s950.lines.len() == 2
+    assert parse_mt950(serialize_statement(s950)?)? == s950
+    assert (try parse_mt940(w950)) == .Err(Error.UnsupportedMessageType)
+
+    // Debit opening balance crossing through zero to Debit closing balance:
+    // Opening: D 500.00 (-50,000), +C 300.00 (+30,000), -D 100.00 (-10,000) -> Closing: D 300.00 (-30,000)
+    let debit_stmt: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:DBAL01\r\n:25:ACC-OVERDRAFT\r\n:28C:1/1\r\n:60F:D261228USD500,00\r\n:61:261229C300,00NTRFDEP1\r\n:61:261229D100,00FCHGFEE1\r\n:62F:D261229USD300,00\r\n-}"
+    let s_deb: Mt940Statement = parse_mt940(debit_stmt)?
+    assert s_deb.opening_balance.mark == BalanceMark.Debit
+    assert s_deb.closing_balance.mark == BalanceMark.Debit
+    assert parse_mt940(serialize_statement(s_deb)?)? == s_deb
+
+    // 128-bit sum conservation test: multiple lines exceeding u64::MAX total sum!
+    let big: u64 = 10_000_000_000_000_000_000
+    let big_stmt: Mt940Statement = Mt940Statement {
+        kind: StatementKind.Mt950,
+        block1: sample_block1(),
+        block2: sample_block2_input("950"),
+        block3: .None,
+        block5: .None,
+        transaction_ref: "BIG128",
+        account_id: "ACC128",
+        statement_number: "1",
+        opening_balance: Balance {
+            is_intermediate: false,
+            mark: BalanceMark.Credit,
+            date: "261228",
+            amount: CurrencyAmount { currency: "JPY", amount_minor: big, minor_exponent: 0u8 },
+        },
+        lines: [
+            StatementLine {
+                value_date: "261229",
+                entry_date: .None,
+                mark: DebitCreditMark.Credit,
+                funds_code: .None,
+                amount_minor: big,
+                txn_type: "NTRF",
+                customer_ref: "C1",
+                bank_ref: .None,
+                supplementary_details: .None,
+                narrative: .None,
+            },
+            StatementLine {
+                value_date: "261229",
+                entry_date: .None,
+                mark: DebitCreditMark.Debit,
+                funds_code: .None,
+                amount_minor: big,
+                txn_type: "NTRF",
+                customer_ref: "D1",
+                bank_ref: .None,
+                supplementary_details: .None,
+                narrative: .None,
+            },
+        ],
+        closing_balance: Balance {
+            is_intermediate: false,
+            mark: BalanceMark.Credit,
+            date: "261229",
+            amount: CurrencyAmount { currency: "JPY", amount_minor: big, minor_exponent: 0u8 },
+        },
+    }
+    verify_statement_balance(big_stmt)?
+    assert parse_mt950(serialize_statement(big_stmt)?)? == big_stmt
+
+    // Exact balance conservation mismatch (+1 cent and -1 cent) -> Error.BalanceMismatch
+    let off_plus1: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:BAD1\r\n:25:ACC1\r\n:28C:1/1\r\n:60F:C261228USD100,00\r\n:61:261229C50,00NTRFREF1\r\n:62F:C261229USD150,01\r\n-}"
+    assert (try parse_mt940(off_plus1)) == .Err(Error.BalanceMismatch)
+
+    let off_minus1: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:BAD2\r\n:25:ACC1\r\n:28C:1/1\r\n:60F:C261228USD100,00\r\n:61:261229C50,00NTRFREF1\r\n:62F:C261229USD149,99\r\n-}"
+    assert (try parse_mt940(off_minus1)) == .Err(Error.BalanceMismatch)
+
+    // Currency mismatch between :60F: and :62F: -> Error.InvalidCurrency
+    let ccy_mismatch: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:BADCCY\r\n:25:ACC1\r\n:28C:1/1\r\n:60F:C261228USD100,00\r\n:62F:C261229EUR100,00\r\n-}"
+    assert (try parse_mt940(ccy_mismatch)) == .Err(Error.InvalidCurrency)
+
+    // MT950 forbids :86: narrative
+    let mt950_with_86: str = "{1:F01CHASUS33AXXX0001000001}{2:I950DEUTDEFFXXXXN}{4:\r\n:20:BAD950\r\n:25:ACC1\r\n:28C:1\r\n:60F:C261228USD100,00\r\n:61:261229C10,00NTRFREF1\r\n:86:NOT ALLOWED IN 950\r\n:62F:C261229USD110,00\r\n-}"
+    assert (try parse_mt950(mt950_with_86)) == .Err(Error.InvalidField)
+
+    // Orphan :86: before any :61: and duplicate :86: on same :61: rejected
+    let orphan_86: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:BAD86\r\n:25:ACC1\r\n:28C:1\r\n:60F:C261228USD100,00\r\n:86:ORPHAN\r\n:62F:C261229USD100,00\r\n-}"
+    assert (try parse_mt940(orphan_86)) == .Err(Error.InvalidField)
+
+    let dup_86: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:DUP86\r\n:25:ACC1\r\n:28C:1\r\n:60F:C261228USD100,00\r\n:61:261229C10,00NTRFREF1\r\n:86:FIRST\r\n:86:SECOND\r\n:62F:C261229USD110,00\r\n-}"
+    assert (try parse_mt940(dup_86)) == .Err(Error.InvalidField)
+
+    // Invalid :28C:, invalid :61: txn type, :61: before :60F:, :61: after :62F:, duplicate :60F:
+    let bad_28c: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:B28\r\n:25:ACC1\r\n:28C:1/2/3\r\n:60F:C261228USD100,00\r\n:62F:C261229USD100,00\r\n-}"
+    assert (try parse_mt940(bad_28c)) == .Err(Error.InvalidField)
+
+    let bad_28c_len: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:B28\r\n:25:ACC1\r\n:28C:123456\r\n:60F:C261228USD100,00\r\n:62F:C261229USD100,00\r\n-}"
+    assert (try parse_mt940(bad_28c_len)) == .Err(Error.InvalidField)
+
+    let bad_txn_type: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:BTX\r\n:25:ACC1\r\n:28C:1\r\n:60F:C261228USD100,00\r\n:61:261229C10,00XTRFREF1\r\n:62F:C261229USD110,00\r\n-}"
+    assert (try parse_mt940(bad_txn_type)) == .Err(Error.InvalidField)
+
+    let line_before_open: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:BORD\r\n:25:ACC1\r\n:28C:1\r\n:61:261229C10,00NTRFREF1\r\n:60F:C261228USD100,00\r\n:62F:C261229USD110,00\r\n-}"
+    assert (try parse_mt940(line_before_open)) == .Err(Error.MissingRequiredField)
+
+    let line_after_close: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:BAFT\r\n:25:ACC1\r\n:28C:1\r\n:60F:C261228USD100,00\r\n:62F:C261229USD100,00\r\n:61:261229C0,00NTRFREF1\r\n-}"
+    assert (try parse_mt940(line_after_close)) == .Err(Error.InvalidField)
+
+    // Wrong MT type for parse_statement
+    assert (try parse_statement(golden_mt103_str())) == .Err(Error.UnsupportedMessageType)
+}
+
+// =============================================================================
+// 6. Strict Boundary, Serializer Guard, Duplicate-Tag & 128-Bit Carry Edge Cases
+// =============================================================================
+
+priv fn repeat_char(ch: u8, n: u64) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    for _ in 0..n {
+        out.push_byte(ch)
+    }
+    out.to_str() ?? ""
+}
+
+test "strict boundary, serializer guard, duplicate-tag, and 128-bit carry edge cases" {
+    // 1. Amount, char-range ('Z', '~'), exponent 6, and 30-day month boundaries
+    validate_bic("ZURICHZZ")?
+    assert format_swift_amount(1, 6u8)? == "0,000001"
+    assert (try validate_yymmdd("260631")) == .Err(Error.InvalidDate)
+    assert (try validate_yymmdd("260931")) == .Err(Error.InvalidDate)
+    assert (try validate_yymmdd("261131")) == .Err(Error.InvalidDate)
+    let tilde_msg: FinMessage = parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{4:\r\n:20:REF~1\r\n-}")?
+    assert tilde_msg.block4.first_field("20") == .Some("REF~1")
+
+    // 2. Party.primary_name edge cases (OptionF non-1/ prefix and len == 2)
+    let pf_addr: Party = Party { option: PartyOption.OptionF, account: .Some("/1"), bic: .None, lines: ["2/ADDR"] }
+    assert pf_addr.primary_name() == .Some("2/ADDR")
+    let pf_short: Party = Party { option: PartyOption.OptionF, account: .Some("/1"), bic: .None, lines: ["1/"] }
+    assert pf_short.primary_name() == .Some("1/")
+    let pf_noslash: Party = Party { option: PartyOption.OptionF, account: .Some("/1"), bic: .None, lines: ["1XFOO"] }
+    assert pf_noslash.primary_name() == .Some("1XFOO")
+
+    // 3. Exact Sum128 carry arithmetic boundaries
+    assert sum128_add(Sum128 { hi: 0, lo: std.u64.MAX - 5 }, 5) == Sum128 { hi: 0, lo: std.u64.MAX }
+    assert sum128_add(Sum128 { hi: 0, lo: std.u64.MAX }, 1) == Sum128 { hi: 1, lo: 0 }
+    assert sum128_add(Sum128 { hi: 0, lo: std.u64.MAX }, 2) == Sum128 { hi: 1, lo: 1 }
+
+    // 4. FIN Block 3/4/5 exact limits, colon-in-value, non-printable, and serializer guards
+    let b12: str = "{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}"
+    // Exact 16-char 108 (with colon inside value!) and exact 8-char 119
+    let b3_edge: FinMessage = parse_fin_str("${b12}{3:{108:1234567890:23456}{119:STP12345}}{4:\r\n:20:A\r\n-}")?
+    if b3_edge.block3 is .Some(b3) {
+        assert b3.mur() == .Some("1234567890:23456")
+        assert b3.validation_flag() == .Some("STP12345")
+    }
+    assert (try parse_fin_str("${b12}{3:{108:A\tB}}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock3)
+    assert (try parse_fin_str("{1:")) == .Err(Error.Truncated)
+    assert (try parse_fin_str("${b12}{4:\n}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r\n}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\n:20:A\r}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\n\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("${b12}{4:\r\n:2aA:X\r\n-}")) == .Err(Error.InvalidTag)
+    assert (try parse_fin_str("${b12}{4:\r\n:20a:X\r\n-}")) == .Err(Error.InvalidTag)
+    assert (try parse_fin_str("${b12}{4:\r\n:A0A:X\r\n-}")) == .Err(Error.InvalidTag)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\r\n:20:B\r\n-")) == .Err(Error.Truncated)
+
+    // Exact MAX_BLOCK3_TAGS (64 ok, 65 err) and MAX_BLOCK5_TAGS (32 ok, 33 err) on parse + serialize
+    let b3_tags: Vec<SubTag> = []
+    for i in 0..MAX_BLOCK3_TAGS {
+        let code: u64 = 200 + i
+        b3_tags.push(SubTag { tag: "${code}", value: "V" })
+    }
+    let m_b3_max: FinMessage = FinMessage {
+        block1: sample_block1(),
+        block2: sample_block2_input("103"),
+        block3: .Some(Block3 { tags: b3_tags.clone() }),
+        block4: Block4 { fields: [TagField { tag: "20", value: "A" }] },
+        block5: .None,
+    }
+    let w_b3_max: Vec<u8> = serialize_fin(m_b3_max)?
+    assert parse_fin(w_b3_max)? == m_b3_max
+    b3_tags.push(SubTag { tag: "999", value: "V" })
+    let m_b3_over: FinMessage = FinMessage {
+        block1: sample_block1(),
+        block2: sample_block2_input("103"),
+        block3: .Some(Block3 { tags: b3_tags }),
+        block4: Block4 { fields: [TagField { tag: "20", value: "A" }] },
+        block5: .None,
+    }
+    assert (try serialize_fin(m_b3_over)) == .Err(Error.InvalidBlock3)
+    // Raw wire with 65 Block 3 tags
+    let raw_b3_over: std.bytes.Bytes = std.bytes.Bytes.with_capacity(600)
+    raw_b3_over.push_str(b12)
+    raw_b3_over.push_str("{3:")
+    for i in 0..MAX_BLOCK3_TAGS + 1 {
+        let code: u64 = 200 + i
+        raw_b3_over.push_str("{${code}:V}")
+    }
+    raw_b3_over.push_str("}{4:\r\n:20:A\r\n-}")
+    assert (try parse_fin(raw_b3_over)) == .Err(Error.InvalidBlock3)
+
+    // Exact MAX_BLOCK5_TAGS (32 ok, 33 err)
+    let b5_tags: Vec<SubTag> = []
+    for i in 0..MAX_BLOCK5_TAGS {
+        let c1: u8 = 'A' + (i / 26).to_u8()
+        let c2: u8 = 'A' + (i % 26).to_u8()
+        let tb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(3)
+        tb.push_byte('Z')
+        tb.push_byte(c1)
+        tb.push_byte(c2)
+        b5_tags.push(SubTag { tag: tb.to_str() ?? "ZAA", value: "1" })
+    }
+    let m_b5_max: FinMessage = FinMessage {
+        block1: sample_block1(),
+        block2: sample_block2_input("103"),
+        block3: .None,
+        block4: Block4 { fields: [TagField { tag: "20", value: "A" }] },
+        block5: .Some(Block5 { tags: b5_tags.clone() }),
+    }
+    assert parse_fin(serialize_fin(m_b5_max)?)? == m_b5_max
+    b5_tags.push(SubTag { tag: "YYY", value: "1" })
+    let m_b5_over: FinMessage = FinMessage {
+        block1: sample_block1(),
+        block2: sample_block2_input("103"),
+        block3: .None,
+        block4: Block4 { fields: [TagField { tag: "20", value: "A" }] },
+        block5: .Some(Block5 { tags: b5_tags }),
+    }
+    assert (try serialize_fin(m_b5_over)) == .Err(Error.InvalidBlock5)
+
+    // Exact MAX_BLOCK4_FIELDS (512 ok, 513 err) on parse and serialize
+    let b4_fields: Vec<TagField> = []
+    for _ in 0..MAX_BLOCK4_FIELDS {
+        b4_fields.push(TagField { tag: "72", value: "X" })
+    }
+    let m_b4_max: FinMessage = FinMessage {
+        block1: sample_block1(),
+        block2: sample_block2_input("103"),
+        block3: .None,
+        block4: Block4 { fields: b4_fields.clone() },
+        block5: .None,
+    }
+    assert parse_fin(serialize_fin(m_b4_max)?)? == m_b4_max
+    b4_fields.push(TagField { tag: "72", value: "X" })
+    let m_b4_over: FinMessage = FinMessage {
+        block1: sample_block1(),
+        block2: sample_block2_input("103"),
+        block3: .None,
+        block4: Block4 { fields: b4_fields },
+        block5: .None,
+    }
+    assert (try serialize_fin(m_b4_over)) == .Err(Error.InvalidBlock4)
+    let raw_b4_over: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+    raw_b4_over.push_str(b12)
+    raw_b4_over.push_str("{4:\r\n")
+    for _ in 0..MAX_BLOCK4_FIELDS + 1 {
+        raw_b4_over.push_str(":72:X\r\n")
+    }
+    raw_b4_over.push_str("-}")
+    assert (try parse_fin(raw_b4_over)) == .Err(Error.InvalidBlock4)
+
+    // Exact MAX_FIN_BYTES (65_536 ok, 65_537 err) on parse and serialize
+    let sample_1byte: Vec<u8> = serialize_fin(FinMessage {
+        block1: sample_block1(),
+        block2: sample_block2_input("103"),
+        block3: .None,
+        block4: Block4 { fields: [TagField { tag: "72", value: "A" }] },
+        block5: .None,
+    })?
+    let exact_val_len: u64 = MAX_FIN_BYTES - (sample_1byte.len() - 1)
+    let m_exact_bytes: FinMessage = FinMessage {
+        block1: sample_block1(),
+        block2: sample_block2_input("103"),
+        block3: .None,
+        block4: Block4 { fields: [TagField { tag: "72", value: repeat_char('A', exact_val_len) }] },
+        block5: .None,
+    }
+    let w_exact: Vec<u8> = serialize_fin(m_exact_bytes)?
+    assert w_exact.len() == MAX_FIN_BYTES
+    assert parse_fin(w_exact)? == m_exact_bytes
+    let m_over_bytes: FinMessage = FinMessage {
+        block1: sample_block1(),
+        block2: sample_block2_input("103"),
+        block3: .None,
+        block4: Block4 { fields: [TagField { tag: "72", value: repeat_char('A', exact_val_len + 1) }] },
+        block5: .None,
+    }
+    assert (try serialize_fin(m_over_bytes)) == .Err(Error.MaxBytesExceeded)
+
+    // Serializer guards for empty blocks, duplicate sub-tags, bad block4 values
+    assert (try serialize_fin(FinMessage {
+        block1: sample_block1(), block2: sample_block2_input("103"),
+        block3: .Some(Block3 { tags: [] }),
+        block4: Block4 { fields: [TagField { tag: "20", value: "A" }] }, block5: .None,
+    })) == .Err(Error.InvalidBlock3)
+    assert (try serialize_fin(FinMessage {
+        block1: sample_block1(), block2: sample_block2_input("103"),
+        block3: .Some(Block3 { tags: [SubTag { tag: "108", value: "A" }, SubTag { tag: "108", value: "B" }] }),
+        block4: Block4 { fields: [TagField { tag: "20", value: "A" }] }, block5: .None,
+    })) == .Err(Error.DuplicateField)
+    assert (try serialize_fin(FinMessage {
+        block1: sample_block1(), block2: sample_block2_input("103"),
+        block3: .None, block4: Block4 { fields: [] }, block5: .None,
+    })) == .Err(Error.InvalidBlock4)
+    assert (try serialize_fin(FinMessage {
+        block1: sample_block1(), block2: sample_block2_input("103"),
+        block3: .None, block4: Block4 { fields: [TagField { tag: "20", value: "" }] }, block5: .None,
+    })) == .Err(Error.InvalidBlock4)
+    assert (try serialize_fin(FinMessage {
+        block1: sample_block1(), block2: sample_block2_input("103"),
+        block3: .None, block4: Block4 { fields: [TagField { tag: "20", value: "A\n\nB" }] }, block5: .None,
+    })) == .Err(Error.InvalidBlock4)
+    assert (try serialize_fin(FinMessage {
+        block1: sample_block1(), block2: sample_block2_input("103"),
+        block3: .None, block4: Block4 { fields: [TagField { tag: "20", value: "A\n" }] }, block5: .None,
+    })) == .Err(Error.InvalidBlock4)
+    assert (try serialize_fin(FinMessage {
+        block1: sample_block1(), block2: sample_block2_input("103"),
+        block3: .None, block4: Block4 { fields: [TagField { tag: "20", value: "A\tB" }] }, block5: .None,
+    })) == .Err(Error.InvalidBlock4)
+    assert (try serialize_fin(FinMessage {
+        block1: sample_block1(), block2: sample_block2_input("103"),
+        block3: .None, block4: Block4 { fields: [TagField { tag: "20", value: "A" }] },
+        block5: .Some(Block5 { tags: [] }),
+    })) == .Err(Error.InvalidBlock5)
+
+    // 5. MT103 duplicate tags, exact boundaries, party edge cases, and build_mt103 guards
+    // Single slash inside :20: and exact 16-char :20: are valid
+    let mt_ref16: Mt103 = parse_mt103("${b12}{4:\r\n:20:REF/123456789012\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50A:/${repeat_char('1', 34)}\r\nCHASUS33\r\n:59:/${repeat_char('2', 34)}\r\n${repeat_char('A', 35)}\r\nL2\r\nL3\r\nL4\r\n:70:${repeat_char('R', 35)}\r\nR2\r\nR3\r\nR4\r\n:71A:SHA\r\n-}")?
+    assert parse_mt103(serialize_mt103(mt_ref16)?)? == mt_ref16
+    assert (try validate_swift_ref("A\tB")) == .Err(Error.InvalidField)
+
+    // MT103 duplicate single-occurrence fields (:23B:, :32A:, :33B:, :59:, :70:, :71A:)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:23B:SPAY\r\n:32A:261229USD1,00\r\n:50K:A\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.DuplicateField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:32A:261229USD2,00\r\n:50K:A\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.DuplicateField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:33B:USD1,00\r\n:33B:USD2,00\r\n:50K:A\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.DuplicateField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50K:A\r\n:59:B\r\n:59A:CHASUS33\r\n:71A:SHA\r\n-}")) == .Err(Error.DuplicateField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50K:A\r\n:59:B\r\n:70:R1\r\n:70:R2\r\n:71A:SHA\r\n-}")) == .Err(Error.DuplicateField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50K:A\r\n:59:B\r\n:71A:SHA\r\n:71A:OUR\r\n-}")) == .Err(Error.DuplicateField)
+
+    // Short :32A:, short :33B:, bad OptionA/K/F shapes
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1\r\n:50K:A\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:33B:USD1\r\n:50K:A\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidAmount)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50A:NO_SLASH\r\nCHASUS33\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50A:/\r\nCHASUS33\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50A:/1\r\nCHASUS33\r\nEXTRA\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50K:/ACC_ONLY\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50K:${repeat_char('A', 36)}\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50F:/ONLY_ID\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50F:/ID\r\n1/\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50F:/ID\r\n0/BAD\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50F:/ID\r\n1XBAD\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    // OptionF exact 5 lines (id + 4 structured) with exact min len 3 ("1/A") and max code '8' ("8/B")
+    let mt_f5: Mt103 = parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50F:${repeat_char('I', 35)}\r\n1/A\r\n2/B\r\n3/C\r\n8/D\r\n:59:B\r\n:71A:SHA\r\n-}")?
+    assert parse_mt103(serialize_mt103(mt_f5)?)? == mt_f5
+
+    // build_mt103 programmatic error guards
+    let bad_mt: Mt103 = Mt103 {
+        block1: sample_block1(),
+        block2: sample_block2_input("940"),
+        block3: .None,
+        block5: .None,
+        transaction_ref: "R1",
+        bank_operation_code: BankOperationCode.Cred,
+        value_date: "261229",
+        settlement_amount: CurrencyAmount { currency: "USD", amount_minor: 100, minor_exponent: 2u8 },
+        instructed_amount: .None,
+        ordering_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["A"] },
+        beneficiary_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["B"] },
+        remittance_info: .None,
+        charge_details: ChargeDetails.Sha,
+    }
+    assert (try build_mt103(bad_mt)) == .Err(Error.UnsupportedMessageType)
+    assert (try build_mt103(Mt103 {
+        block1: sample_block1(), block2: sample_block2_input("103"), block3: .None, block5: .None,
+        transaction_ref: "R1", bank_operation_code: BankOperationCode.Cred, value_date: "261229",
+        settlement_amount: CurrencyAmount { currency: "USD", amount_minor: 0, minor_exponent: 2u8 },
+        instructed_amount: .None,
+        ordering_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["A"] },
+        beneficiary_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["B"] },
+        remittance_info: .None, charge_details: ChargeDetails.Sha,
+    })) == .Err(Error.InvalidAmount)
+    assert (try build_mt103(Mt103 {
+        block1: sample_block1(), block2: sample_block2_input("103"), block3: .None, block5: .None,
+        transaction_ref: "R1", bank_operation_code: BankOperationCode.Cred, value_date: "261229",
+        settlement_amount: CurrencyAmount { currency: "USD", amount_minor: 100, minor_exponent: 3u8 },
+        instructed_amount: .None,
+        ordering_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["A"] },
+        beneficiary_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["B"] },
+        remittance_info: .None, charge_details: ChargeDetails.Sha,
+    })) == .Err(Error.InvalidAmount)
+    assert (try build_mt103(Mt103 {
+        block1: sample_block1(), block2: sample_block2_input("103"), block3: .None, block5: .None,
+        transaction_ref: "R1", bank_operation_code: BankOperationCode.Cred, value_date: "261229",
+        settlement_amount: CurrencyAmount { currency: "USD", amount_minor: 100, minor_exponent: 2u8 },
+        instructed_amount: .Some(CurrencyAmount { currency: "USD", amount_minor: 0, minor_exponent: 2u8 }),
+        ordering_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["A"] },
+        beneficiary_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["B"] },
+        remittance_info: .None, charge_details: ChargeDetails.Sha,
+    })) == .Err(Error.InvalidAmount)
+    assert (try format_party(Party { option: PartyOption.OptionA, account: .None, bic: .Some("CHASUS33"), lines: ["BAD"] }, true)) == .Err(Error.InvalidField)
+    assert (try format_party(Party { option: PartyOption.OptionK, account: .None, bic: .Some("CHASUS33"), lines: ["A"] }, true)) == .Err(Error.InvalidField)
+    assert (try format_party(Party { option: PartyOption.OptionF, account: .Some("/ID"), bic: .Some("CHASUS33"), lines: ["1/A"] }, true)) == .Err(Error.InvalidField)
+    assert (try split_lines("A\n\nB")) == .Err(Error.InvalidField)
+    assert (try split_lines("A\n")) == .Err(Error.InvalidField)
+
+    // Block ID swap checks (valid payload inside wrong block number), stray prefix in Block 3,
+    // bare \r at end of Block 4, exact minimum lengths (JPY 5B/11B/12B/14B), Credit+funds_code 'D', short MIR
+    assert (try parse_fin_str("{2:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock1)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{1:I103DEUTDEFFXXXXN}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock2)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{3:{108:A}}{5:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{5:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try parse_fin_str("{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}{4:\r\n:20:A\r\n-}{3:{TNG:}}")) == .Err(Error.InvalidBlock5)
+    assert (try parse_fin_str("${b12}{3:X108:A}}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock3)
+    assert (try parse_fin_str("${b12}{3:{108:A}X111:001}}{4:\r\n:20:A\r\n-}")) == .Err(Error.InvalidBlock3)
+    assert (try parse_fin_str("${b12}{4:\r\n:20:A\r\r\n-}")) == .Err(Error.InvalidBlock4)
+    assert (try serialize_fin(FinMessage {
+        block1: sample_block1(),
+        block2: Block2.Output(Block2Output {
+            msg_type: "103", input_time: "1205", mir: "261229CHASUS33AXXX000100004",
+            output_date: "261229", output_time: "1206", priority: Priority.Normal,
+        }),
+        block3: .None, block4: Block4 { fields: [TagField { tag: "20", value: "A" }] }, block5: .None,
+    })) == .Err(Error.InvalidBlock2)
+
+    // Exact min lengths: 5B CurrencyAmount ("JPY1,"), 11B :32A:, 12B :60F:/:62F:, 14B :61:, and "CD" (Credit + funds 'D')
+    let mt_min_jpy: Mt103 = parse_mt103("${b12}{4:\r\n:20:A\r\n:23B:CRED\r\n:32A:261229JPY1,\r\n:33B:JPY1,\r\n:50K:A\r\n:59:B\r\n:71A:SHA\r\n-}")?
+    assert mt_min_jpy.settlement_amount.amount_minor == 1
+    let stmt_min_jpy: Mt940Statement = parse_mt940("{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:S\r\n:25:A\r\n:28C:1\r\n:60F:C261228JPY0,\r\n:61:261229C0,NTRFA\r\n:61:261229CD1,NTRFB\r\n:62F:C261229JPY1,\r\n-}")?
+    assert stmt_min_jpy.lines[1].mark == DebitCreditMark.Credit
+    assert stmt_min_jpy.lines[1].funds_code == .Some("D")
+    assert (try parse_mt940("{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:S\r\n:25:A\r\n:28C:1\r\n:60F:C261228JPY0,\r\n:61:261229C0,NTR\r\n:62F:C261229JPY0,\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:S\r\n:25:A\r\n:28C:1\r\n:60F:C261228JPY0,\r\n:61:261229C0,N\r\n:62F:C261229JPY0,\r\n-}")) == .Err(Error.InvalidField)
+
+    // 6. MT940/950 duplicate tags, exact length boundaries, and build_statement guards
+    let b940: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}"
+    // Exact boundaries: :25: len 35, :28C: 5/5, :61: 16-char cust + 16-char bank + 34-char supp, :86: 6 lines x 65 chars
+    let n65: str = repeat_char('N', 65)
+    let stmt_max: Mt940Statement = parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:${repeat_char('A', 35)}\r\n:28C:12345/12345\r\n:60F:C261228USD0,00\r\n:61:261229C10,00NTRF${repeat_char('C', 16)}//${repeat_char('B', 16)}\r\n${repeat_char('S', 34)}\r\n:86:${n65}\r\nL2\r\nL3\r\nL4\r\nL5\r\nL6\r\n:61:261229D10,00NTRF${repeat_char('D', 16)}\r\n:62F:C261229USD0,00\r\n-}")?
+    assert parse_mt940(serialize_statement(stmt_max)?)? == stmt_max
+
+    // Statement number & field rejections
+    assert (try validate_statement_number("")) == .Err(Error.InvalidField)
+    assert (try validate_statement_number("/1")) == .Err(Error.InvalidField)
+    assert (try validate_statement_number("1/")) == .Err(Error.InvalidField)
+    assert (try validate_statement_number("123456/1")) == .Err(Error.InvalidField)
+    assert (try validate_statement_number("1/123456")) == .Err(Error.InvalidField)
+    assert (try validate_statement_number("1/A1")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:20:S2\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.DuplicateField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:25:B\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.DuplicateField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:28C:2\r\n:60F:C261228USD0,00\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.DuplicateField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:60M:C261228USD0,00\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.DuplicateField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:62F:C261229USD0,00\r\n:62M:C261229USD0,00\r\n-}")) == .Err(Error.DuplicateField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:${repeat_char('A', 36)}\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:X261228USD0,00\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:61:261229C0,00NTRF\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:61:261229C0,00NTRF//BK\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:61:261229C0,00NTRFCUST//\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:61:261229C0,00NTRF${repeat_char('C', 17)}\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:61:261229C0,00NTRFREF\r\nL2\r\nL3\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:61:261229C0,00NTRFREF\r\n${repeat_char('S', 35)}\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:61:261229X0,00NTRFREF\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:61:261229C0,00NTR-REF\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:61:261229C0,00NTRFREF\r\n:86:1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:61:261229C0,00NTRFREF\r\n:86:${repeat_char('N', 66)}\r\n:62F:C261229USD0,00\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt940("${b940}{4:\r\n:20:S1\r\n:25:A\r\n:28C:1\r\n:60F:C261228USD0,00\r\n:61:261229C0,00NTRFREF\r\n:62F:C261229USD0,00\r\n:86:LATE\r\n-}")) == .Err(Error.InvalidField)
+
+    // build_statement programmatic error guards (wrong MT, bad funds_code, MT950 with narrative)
+    let bad_stmt: Mt940Statement = Mt940Statement {
+        kind: StatementKind.Mt940,
+        block1: sample_block1(),
+        block2: sample_block2_input("950"),
+        block3: .None,
+        block5: .None,
+        transaction_ref: "S1",
+        account_id: "ACC1",
+        statement_number: "1",
+        opening_balance: Balance { is_intermediate: false, mark: BalanceMark.Credit, date: "261228", amount: CurrencyAmount { currency: "USD", amount_minor: 0, minor_exponent: 2u8 } },
+        lines: [],
+        closing_balance: Balance { is_intermediate: false, mark: BalanceMark.Credit, date: "261229", amount: CurrencyAmount { currency: "USD", amount_minor: 0, minor_exponent: 2u8 } },
+    }
+    assert (try build_statement(bad_stmt)) == .Err(Error.UnsupportedMessageType)
+    assert (try format_statement_line(StatementLine {
+        value_date: "261229", entry_date: .None, mark: DebitCreditMark.Credit,
+        funds_code: .Some("ab"), amount_minor: 0, txn_type: "NTRF",
+        customer_ref: "R1", bank_ref: .None, supplementary_details: .None, narrative: .None,
+    }, 2u8)) == .Err(Error.InvalidField)
+    assert (try format_statement_line(StatementLine {
+        value_date: "261229", entry_date: .None, mark: DebitCreditMark.Credit,
+        funds_code: .Some("a"), amount_minor: 0, txn_type: "NTRF",
+        customer_ref: "R1", bank_ref: .None, supplementary_details: .None, narrative: .None,
+    }, 2u8)) == .Err(Error.InvalidField)
+    assert (try build_statement(Mt940Statement {
+        kind: StatementKind.Mt950,
+        block1: sample_block1(),
+        block2: sample_block2_input("950"),
+        block3: .None,
+        block5: .None,
+        transaction_ref: "S1",
+        account_id: "ACC1",
+        statement_number: "1",
+        opening_balance: Balance { is_intermediate: false, mark: BalanceMark.Credit, date: "261228", amount: CurrencyAmount { currency: "USD", amount_minor: 0, minor_exponent: 2u8 } },
+        lines: [StatementLine {
+            value_date: "261229", entry_date: .None, mark: DebitCreditMark.Credit,
+            funds_code: .None, amount_minor: 0, txn_type: "NTRF",
+            customer_ref: "R1", bank_ref: .None, supplementary_details: .None, narrative: .Some("NO"),
+        }],
+        closing_balance: Balance { is_intermediate: false, mark: BalanceMark.Credit, date: "261229", amount: CurrencyAmount { currency: "USD", amount_minor: 0, minor_exponent: 2u8 } },
+    })) == .Err(Error.InvalidField)
+}
+
+// =============================================================================
+// 7. Seeded Structure-Aware & Random Fuzz Test
+// =============================================================================
+
+test "seeded fuzz: MT103/MT940 roundtrips, wire mutations, truncations, and random bytes never trap" (seed: u64, mut t: std.Tape) {
+    for _ in 0..16 {
+        let is_mt103: bool = t.pick(2) == 0
+        let wire: Vec<u8> = if is_mt103 {
+            let amt: u64 = t.pick(500_000) + 1
+            let chg: ChargeDetails = match t.pick(3) {
+                0 => ChargeDetails.Ben
+                1 => ChargeDetails.Our
+                _ => ChargeDetails.Sha
+            }
+            let op: BankOperationCode = match t.pick(5) {
+                0 => BankOperationCode.Cred
+                1 => BankOperationCode.Crts
+                2 => BankOperationCode.Spay
+                3 => BankOperationCode.Spri
+                _ => BankOperationCode.Sstd
+            }
+            let use_out: bool = t.pick(2) == 1
+            let mt: Mt103 = Mt103 {
+                block1: sample_block1(),
+                block2: if use_out { sample_block2_output("103") } else { sample_block2_input("103") },
+                block3: if t.pick(2) == 1 { .Some(sample_block3()) } else { .None },
+                block5: if t.pick(2) == 1 { .Some(sample_block5()) } else { .None },
+                transaction_ref: "FZZ20261229",
+                bank_operation_code: op,
+                value_date: "261229",
+                settlement_amount: CurrencyAmount { currency: "USD", amount_minor: amt, minor_exponent: 2u8 },
+                instructed_amount: .None,
+                ordering_customer: Party {
+                    option: PartyOption.OptionK,
+                    account: .Some("US00112233"),
+                    bic: .None,
+                    lines: ["FUZZ SENDER LLC"],
+                },
+                beneficiary_customer: Party {
+                    option: PartyOption.OptionK,
+                    account: .Some("DE00998877"),
+                    bic: .None,
+                    lines: ["FUZZ BENEFICIARY AG"],
+                },
+                remittance_info: if t.pick(2) == 1 { .Some("LINE A\nLINE B") } else { .None },
+                charge_details: chg,
+            }
+            let w: Vec<u8> = serialize_mt103(mt)?
+            let parsed: Mt103 = parse_mt103(w)?
+            assert parsed == mt
+            let p8: Mt103ToPacs008 = mt103_to_pacs008(parsed)?
+            assert p8.amount_minor == amt
+            assert p8.settlement_date == "2026-12-29"
+            w
+        } else {
+            let open_amt: u64 = t.pick(100_000) + 10_000
+            let credit_amt: u64 = t.pick(50_000)
+            let debit_amt: u64 = t.pick(10_000)
+            let close_amt: u64 = open_amt + credit_amt - debit_amt
+            let stmt: Mt940Statement = Mt940Statement {
+                kind: StatementKind.Mt940,
+                block1: sample_block1(),
+                block2: sample_block2_input("940"),
+                block3: .None,
+                block5: .None,
+                transaction_ref: "FZZ940",
+                account_id: "ACC-FUZZ-01",
+                statement_number: "001/001",
+                opening_balance: Balance {
+                    is_intermediate: false,
+                    mark: BalanceMark.Credit,
+                    date: "261228",
+                    amount: CurrencyAmount { currency: "EUR", amount_minor: open_amt, minor_exponent: 2u8 },
+                },
+                lines: [
+                    StatementLine {
+                        value_date: "261229",
+                        entry_date: .Some("1229"),
+                        mark: DebitCreditMark.Credit,
+                        funds_code: .None,
+                        amount_minor: credit_amt,
+                        txn_type: "NTRF",
+                        customer_ref: "CR1",
+                        bank_ref: .Some("BK1"),
+                        supplementary_details: .None,
+                        narrative: .Some("FUZZ CREDIT"),
+                    },
+                    StatementLine {
+                        value_date: "261229",
+                        entry_date: .None,
+                        mark: DebitCreditMark.Debit,
+                        funds_code: .None,
+                        amount_minor: debit_amt,
+                        txn_type: "FCHG",
+                        customer_ref: "DR1",
+                        bank_ref: .None,
+                        supplementary_details: .None,
+                        narrative: .None,
+                    },
+                ],
+                closing_balance: Balance {
+                    is_intermediate: false,
+                    mark: BalanceMark.Credit,
+                    date: "261229",
+                    amount: CurrencyAmount { currency: "EUR", amount_minor: close_amt, minor_exponent: 2u8 },
+                },
+            }
+            let w: Vec<u8> = serialize_statement(stmt)?
+            assert parse_mt940(w)? == stmt
+            w
+        }
+
+        // Prefix truncation must never trap (and always fails when cutting inside a required block).
+        let cut: u64 = t.pick(wire.len())
+        let _ = try parse_fin(wire[0..cut])
+
+        // Single-byte mutation must never trap.
+        let mutated: Vec<u8> = wire.clone()
+        let flip: u64 = t.pick(mutated.len())
+        mutated[flip] = mutated[flip] ^ (t.pick(255) + 1).to_u8()
+        let _ = try parse_fin(mutated)
+        let _ = try parse_mt103(mutated)
+        let _ = try parse_statement(mutated)
+
+        // Arbitrary random byte buffer must never trap.
+        let rlen: u64 = t.pick(128)
+        let rbuf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(rlen)
+        for _ in 0..rlen {
+            rbuf.push_byte(t.pick(256).to_u8())
+        }
+        let _ = try parse_fin(rbuf)
+        let _ = try parse_mt103(rbuf)
+        let _ = try parse_statement(rbuf)
+        let _ = try parse_swift_amount_bytes(rbuf, 2u8)
+    }
+    assert seed <= std.u64.MAX
+}
