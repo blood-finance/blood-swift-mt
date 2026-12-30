@@ -1,6 +1,6 @@
 # Security Policy (`blood-swift-mt`)
 
-> **Pre-Alpha / Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Do not deploy in production interbank payment or reconciliation systems without an independent security and protocol audit.
+> **Pre-Alpha / Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.28`). Do not deploy in production interbank payment or reconciliation systems without an independent security and protocol audit.
 
 ## Security Scope
 

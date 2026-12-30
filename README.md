@@ -2,11 +2,11 @@
 
 **A zero-capability (`caps: []`), zero-float SWIFT FIN message parser, builder, validator, and deterministic MT103 → ISO 20022 `pacs.008` mapper written in [Blood](https://github.com/anomalyco/blood).**
 
-> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Implements a strict **SWIFT FIN** envelope parser/serializer (Blocks 1–5), exact zero-float comma-decimal amount codec, typed **MT103**, **MT940**, and **MT950** codecs with 128-bit balance conservation, and a deterministic **MT103 → ISO 20022 `pacs.008`** CBPR+ field projection. Not audited for production interbank payment or treasury systems.
+> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.28`). Implements a strict **SWIFT FIN** envelope parser/serializer (Blocks 1–5), exact zero-float comma-decimal amount codec, typed **MT103**, **MT940**, and **MT950** codecs with 128-bit balance conservation, and a deterministic **MT103 → ISO 20022 `pacs.008`** CBPR+ field projection. Not audited for production interbank payment or treasury systems.
 
 ## Verification & Performance Scorecard
 
-| Axis | Verified Status (`Blood 0.0.26 #26b18274`, `macos-arm64`) |
+| Axis | Verified Status (`Blood 0.0.28 #43475fb3` check/lint/test; fuzz/mutants/benches `0.0.26`, `macos-arm64`) |
 | :--- | :--- |
 | **Capability Isolation** | `caps: []` · zero production `needs {}` host services · zero floating-point arithmetic |
 | **Checks & Sanitizers** | `blood check --all-errors` · `0` lint findings (`{"lexicon": true}`) · **8/8** VM & `-O3` native · `--guard=underflow` · `--asan` |
