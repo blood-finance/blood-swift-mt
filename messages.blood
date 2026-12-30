@@ -183,16 +183,23 @@ priv fn parse_party(option: PartyOption, val: str) -> Party fails { Error } {
             }
         }
         .OptionF => {
-            validate_len_range(raw_lines.len(), 2, 5)?
-            validate_len_range(raw_lines[0].len(), 1, 35)?
+            let first_b: [u8] = raw_lines[0]
+            let account: Option<str> = .None
+            let start_idx: u64 = 0
+            if first_b[0] == '/' {
+                validate_len_range(first_b.len(), 2, 35)?
+                account = .Some(raw_lines[0][1..].clone())
+                start_idx = 1
+            }
+            validate_len_range(raw_lines.len() - start_idx, 1, 4)?
             let lines: Vec<str> = []
-            for i in 1..raw_lines.len() {
+            for i in start_idx..raw_lines.len() {
                 validate_option_f_line(raw_lines[i])?
                 lines.push(raw_lines[i].clone())
             }
             Party {
                 option: PartyOption.OptionF,
-                account: .Some(raw_lines[0].clone()),
+                account,
                 bic: .None,
                 lines,
             }
@@ -246,12 +253,17 @@ priv fn format_party(p: Party, is_ordering: bool) -> (str, str) fails { Error } 
                 fail Error.InvalidField
             }
             validate_len_range(p.lines.len(), 1, 4)?
-            let party_id: str = p.account ?? fail Error.InvalidField
-            validate_len_range(party_id.len(), 1, 35)?
-            out.push_str(party_id)
+            if p.account is .Some(acc) {
+                validate_len_range(acc.len(), 1, 34)?
+                out.push_byte('/')
+                out.push_str(acc)
+                out.push_byte('\n')
+            }
             for i in 0..p.lines.len() {
                 validate_option_f_line(p.lines[i])?
-                out.push_byte('\n')
+                if i > 0 {
+                    out.push_byte('\n')
+                }
                 out.push_str(p.lines[i])
             }
         }
@@ -271,6 +283,7 @@ pub fn parse_mt103_fin(msg: FinMessage) -> Mt103 fails { Error } {
     let settle_amt: Option<CurrencyAmount> = .None
     let instr_amt: Option<CurrencyAmount> = .None
     let ordering: Option<Party> = .None
+    let awi57a: Option<str> = .None
     let beneficiary: Option<Party> = .None
     let remit: Option<str> = .None
     let charges: Option<ChargeDetails> = .None
@@ -316,6 +329,10 @@ pub fn parse_mt103_fin(msg: FinMessage) -> Mt103 fails { Error } {
                 PartyOption.OptionF
             }
             ordering = .Some(parse_party(opt, f.value)?)
+        } else if f.tag == "57A" {
+            if awi57a.is_some() { fail Error.DuplicateField }
+            validate_bic(f.value)?
+            awi57a = .Some(f.value.clone())
         } else if f.tag == "59" || f.tag == "59A" || f.tag == "59F" {
             if beneficiary.is_some() { fail Error.DuplicateField }
             let opt: PartyOption = if f.tag == "59A" {
@@ -333,6 +350,8 @@ pub fn parse_mt103_fin(msg: FinMessage) -> Mt103 fails { Error } {
         } else if f.tag == "71A" {
             if charges.is_some() { fail Error.DuplicateField }
             charges = .Some(ChargeDetails.parse(f.value)?)
+        } else {
+            fail Error.UnsupportedField
         }
     }
 
@@ -347,6 +366,7 @@ pub fn parse_mt103_fin(msg: FinMessage) -> Mt103 fails { Error } {
         settlement_amount: settle_amt ?? fail Error.MissingRequiredField,
         instructed_amount: instr_amt,
         ordering_customer: ordering ?? fail Error.MissingRequiredField,
+        account_with_institution: awi57a,
         beneficiary_customer: beneficiary ?? fail Error.MissingRequiredField,
         remittance_info: remit,
         charge_details: charges ?? fail Error.MissingRequiredField,
@@ -394,6 +414,11 @@ pub fn build_mt103(mt: Mt103) -> FinMessage fails { Error } {
 
     let (ord_tag, ord_val) = format_party(mt.ordering_customer, true)?
     fields.push(TagField { tag: ord_tag, value: ord_val })
+
+    if mt.account_with_institution is .Some(awi) {
+        validate_bic(awi)?
+        fields.push(TagField { tag: "57A", value: awi.clone() })
+    }
 
     let (ben_tag, ben_val) = format_party(mt.beneficiary_customer, false)?
     fields.push(TagField { tag: ben_tag, value: ben_val })
@@ -699,6 +724,8 @@ pub fn parse_statement_fin(msg: FinMessage) -> Mt940Statement fails { Error } {
         } else if f.tag == "62F" || f.tag == "62M" {
             if closing.is_some() { fail Error.DuplicateField }
             closing = .Some(parse_balance(f.value, f.tag == "62M")?)
+        } else {
+            fail Error.UnsupportedField
         }
     }
 
@@ -820,7 +847,8 @@ priv fn normalize_remittance(rem: str) -> str {
 /// - `settlement_date`: `:32A:` `YYMMDD` converted to ISO 8601 `YYYY-MM-DD`.
 /// - `currency` & `amount_minor`: `:32A:` ISO 4217 currency and exact integer minor units.
 /// - `charge_bearer`: `:71A:` mapped as `OUR → DEBT`, `BEN → CRED`, `SHA → SHAR`.
-/// - `debtor_bic` / `creditor_bic`: `:50A:`/`:59A:` BIC when present, else 11-char BIC derived from sender/receiver LT.
+/// - `debtor_bic`: `:50A:` BIC when present, else 11-char BIC derived from sender LT.
+/// - `creditor_bic`: `:57A:` Account With Institution BIC when present, else `:59A:` BIC when present, else 11-char BIC derived from receiver LT.
 /// - `debtor_name` / `creditor_name`: primary name line from `:50K:`/`:50F:` and `:59:`/`:59F:`.
 /// - `remittance_info`: `:70:` with line breaks normalized to single spaces.
 pub fn mt103_to_pacs008(mt: Mt103) -> Mt103ToPacs008 fails { Error } {
@@ -860,7 +888,10 @@ pub fn mt103_to_pacs008(mt: Mt103) -> Mt103ToPacs008 fails { Error } {
         lt_to_bic11(sender_lt)?
     }
 
-    let creditor_bic: str = if mt.beneficiary_customer.bic is .Some(b) {
+    let creditor_bic: str = if mt.account_with_institution is .Some(b) {
+        validate_bic(b)?
+        b.clone()
+    } else if mt.beneficiary_customer.bic is .Some(b) {
         validate_bic(b)?
         b.clone()
     } else {

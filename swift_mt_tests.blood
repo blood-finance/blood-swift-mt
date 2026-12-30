@@ -113,14 +113,26 @@ test "SWIFT comma-decimal exact parsing, formatting, currency exponents, and ove
     assert format_swift_amount(99, 2u8)? == "0,99"
     assert (try format_swift_amount(100, 7u8)) == .Err(Error.InvalidAmount)
 
-    // Exact u64::MAX boundary & overflow detection (digit mul, digit add, and scale padding)
-    assert parse_swift_amount("18446744073709551615,", 0u8)? == std.u64.MAX
-    assert format_swift_amount(std.u64.MAX, 0u8)? == "18446744073709551615,"
-    assert parse_swift_amount("184467440737095516,15", 2u8)? == std.u64.MAX
-    assert (try parse_swift_amount("18446744073709551616,", 0u8)) == .Err(Error.Overflow)
-    assert (try parse_swift_amount("99999999999999999999,", 0u8)) == .Err(Error.Overflow)
-    assert (try parse_swift_amount("184467440737095517,", 2u8)) == .Err(Error.Overflow)
-    assert (try parse_swift_amount("184467440737095516,2", 2u8)) == .Err(Error.Overflow)
+    // SWIFT 15d (15-char) exact boundaries & exp=6 u64 overflow detection
+    assert parse_swift_amount("99999999999999,", 0u8)? == 99_999_999_999_999
+    assert format_swift_amount(99_999_999_999_999, 0u8)? == "99999999999999,"
+    assert (try parse_swift_amount("100000000000000,", 0u8)) == .Err(Error.InvalidAmount)
+    assert (try format_swift_amount(100_000_000_000_000, 0u8)) == .Err(Error.InvalidAmount)
+    assert parse_swift_amount("999999999999,99", 2u8)? == 99_999_999_999_999
+    assert format_swift_amount(99_999_999_999_999, 2u8)? == "999999999999,99"
+    assert parse_swift_amount("100000000000,00", 2u8)? == 10_000_000_000_000
+    assert format_swift_amount(10_000_000_000_000, 2u8)? == "100000000000,00"
+    assert parse_swift_amount("1000000000000,", 2u8)? == 100_000_000_000_000
+    assert format_swift_amount(100_000_000_000_000, 2u8)? == "1000000000000,"
+    assert parse_swift_amount("1000000000000,5", 2u8)? == 100_000_000_000_050
+    assert format_swift_amount(100_000_000_000_050, 2u8)? == "1000000000000,5"
+    assert parse_swift_amount("99999999999999,", 2u8)? == 9_999_999_999_999_900
+    assert format_swift_amount(9_999_999_999_999_900, 2u8)? == "99999999999999,"
+    assert (try parse_swift_amount("1000000000000,25", 2u8)) == .Err(Error.InvalidAmount)
+    assert (try format_swift_amount(100_000_000_000_025, 2u8)) == .Err(Error.InvalidAmount)
+    assert (try format_swift_amount(10_000_000_000_000_000, 2u8)) == .Err(Error.InvalidAmount)
+    assert parse_swift_amount("18446744073709,", 6u8)? == 18_446_744_073_709_000_000
+    assert (try parse_swift_amount("18446744073710,", 6u8)) == .Err(Error.Overflow)
 
     // Syntax rejections: dot, missing comma, empty mantissa, spaces, signs, excess frac digits, bad exp
     let bad_amounts: Vec<str> = [
@@ -518,6 +530,7 @@ test "MT103 golden parse, party options (50A/K/F & 59/A/F), roundtrip, and CBPR+
             bic: .Some("BOFAUS3NXXX"),
             lines: [],
         },
+        account_with_institution: .None,
         beneficiary_customer: Party {
             option: PartyOption.OptionA,
             account: .None,
@@ -559,13 +572,14 @@ test "MT103 golden parse, party options (50A/K/F & 59/A/F), roundtrip, and CBPR+
         instructed_amount: .None,
         ordering_customer: Party {
             option: PartyOption.OptionF,
-            account: .Some("/123456789"),
+            account: .Some("123456789"),
             bic: .None,
             lines: ["1/GLOBAL TREASURY LTD", "2/10 MARKET ST", "3/US/NEW YORK"],
         },
+        account_with_institution: .None,
         beneficiary_customer: Party {
             option: PartyOption.OptionF,
-            account: .Some("ARNU/DE/98765"),
+            account: .None,
             bic: .None,
             lines: ["1/BERLIN TECH GMBH", "3/DE/BERLIN"],
         },
@@ -732,7 +746,46 @@ test "MT940 and MT950 parsing, C/D/RC/RD balance conservation, mismatch rejectio
         },
     }
     verify_statement_balance(big_stmt)?
-    assert parse_mt950(serialize_statement(big_stmt)?)? == big_stmt
+    assert (try serialize_statement(big_stmt)) == .Err(Error.InvalidAmount)
+
+    let max15d: u64 = 99_999_999_999_999
+    let max15d_stmt: Mt940Statement = Mt940Statement {
+        kind: StatementKind.Mt950,
+        block1: sample_block1(),
+        block2: sample_block2_input("950"),
+        block3: .None,
+        block5: .None,
+        transaction_ref: "MAX15D",
+        account_id: "ACC15D",
+        statement_number: "1",
+        opening_balance: Balance {
+            is_intermediate: false,
+            mark: BalanceMark.Credit,
+            date: "261228",
+            amount: CurrencyAmount { currency: "JPY", amount_minor: max15d, minor_exponent: 0u8 },
+        },
+        lines: [
+            StatementLine {
+                value_date: "261229",
+                entry_date: .None,
+                mark: DebitCreditMark.Debit,
+                funds_code: .None,
+                amount_minor: max15d,
+                txn_type: "NTRF",
+                customer_ref: "D1",
+                bank_ref: .None,
+                supplementary_details: .None,
+                narrative: .None,
+            },
+        ],
+        closing_balance: Balance {
+            is_intermediate: false,
+            mark: BalanceMark.Credit,
+            date: "261229",
+            amount: CurrencyAmount { currency: "JPY", amount_minor: 0, minor_exponent: 0u8 },
+        },
+    }
+    assert parse_mt950(serialize_statement(max15d_stmt)?)? == max15d_stmt
 
     // Exact balance conservation mismatch (+1 cent and -1 cent) -> Error.BalanceMismatch
     let off_plus1: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:BAD1\r\n:25:ACC1\r\n:28C:1/1\r\n:60F:C261228USD100,00\r\n:61:261229C50,00NTRFREF1\r\n:62F:C261229USD150,01\r\n-}"
@@ -1017,8 +1070,8 @@ test "strict boundary, serializer guard, duplicate-tag, and 128-bit carry edge c
     assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50F:/ID\r\n1/\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
     assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50F:/ID\r\n0/BAD\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
     assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50F:/ID\r\n1XBAD\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
-    // OptionF exact 5 lines (id + 4 structured) with exact min len 3 ("1/A") and max code '8' ("8/B")
-    let mt_f5: Mt103 = parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50F:${repeat_char('I', 35)}\r\n1/A\r\n2/B\r\n3/C\r\n8/D\r\n:59:B\r\n:71A:SHA\r\n-}")?
+    // OptionF exact 5 lines (/account + 4 structured) with exact min len 3 ("1/A") and max code '8' ("8/B")
+    let mt_f5: Mt103 = parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229USD1,00\r\n:50F:/${repeat_char('I', 34)}\r\n1/A\r\n2/B\r\n3/C\r\n8/D\r\n:59:B\r\n:71A:SHA\r\n-}")?
     assert parse_mt103(serialize_mt103(mt_f5)?)? == mt_f5
 
     // build_mt103 programmatic error guards
@@ -1033,6 +1086,7 @@ test "strict boundary, serializer guard, duplicate-tag, and 128-bit carry edge c
         settlement_amount: CurrencyAmount { currency: "USD", amount_minor: 100, minor_exponent: 2u8 },
         instructed_amount: .None,
         ordering_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["A"] },
+        account_with_institution: .None,
         beneficiary_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["B"] },
         remittance_info: .None,
         charge_details: ChargeDetails.Sha,
@@ -1044,6 +1098,7 @@ test "strict boundary, serializer guard, duplicate-tag, and 128-bit carry edge c
         settlement_amount: CurrencyAmount { currency: "USD", amount_minor: 0, minor_exponent: 2u8 },
         instructed_amount: .None,
         ordering_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["A"] },
+        account_with_institution: .None,
         beneficiary_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["B"] },
         remittance_info: .None, charge_details: ChargeDetails.Sha,
     })) == .Err(Error.InvalidAmount)
@@ -1053,6 +1108,7 @@ test "strict boundary, serializer guard, duplicate-tag, and 128-bit carry edge c
         settlement_amount: CurrencyAmount { currency: "USD", amount_minor: 100, minor_exponent: 3u8 },
         instructed_amount: .None,
         ordering_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["A"] },
+        account_with_institution: .None,
         beneficiary_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["B"] },
         remittance_info: .None, charge_details: ChargeDetails.Sha,
     })) == .Err(Error.InvalidAmount)
@@ -1062,6 +1118,7 @@ test "strict boundary, serializer guard, duplicate-tag, and 128-bit carry edge c
         settlement_amount: CurrencyAmount { currency: "USD", amount_minor: 100, minor_exponent: 2u8 },
         instructed_amount: .Some(CurrencyAmount { currency: "USD", amount_minor: 0, minor_exponent: 2u8 }),
         ordering_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["A"] },
+        account_with_institution: .None,
         beneficiary_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["B"] },
         remittance_info: .None, charge_details: ChargeDetails.Sha,
     })) == .Err(Error.InvalidAmount)
@@ -1178,7 +1235,121 @@ test "strict boundary, serializer guard, duplicate-tag, and 128-bit carry edge c
 }
 
 // =============================================================================
-// 7. Seeded Structure-Aware & Random Fuzz Test
+// 7. Regression Tests: 57A Routing, Fail-Closed Tags, 59F/50F Optional Account, 15d Cap
+// =============================================================================
+
+test "regression: MT103 57A routing, fail-closed unsupported tags, 59F/50F optional account, and 15d cap" {
+    let b12: str = "{1:F01CHASUS33AXXX0001000042}{2:I103DEUTDEFFXXXXN}"
+
+    // 1. MT103 with :57A:COBADEFFXXX preserves :57A: on roundtrip AND projects creditor_bic == "COBADEFFXXX"
+    let mt57a_wire: str = "${b12}{4:\r\n:20:PAY57A001\r\n:23B:CRED\r\n:32A:261229EUR5000,00\r\n:50K:/US123456\r\nACME INC\r\n:57A:COBADEFFXXX\r\n:59:/DE89370400440532013000\r\nEURO SUPPLIER GMBH\r\n:71A:SHA\r\n-}"
+    let mt57a: Mt103 = parse_mt103(mt57a_wire)?
+    assert mt57a.account_with_institution == .Some("COBADEFFXXX")
+    let mt57a_rt_wire: Vec<u8> = serialize_mt103(mt57a)?
+    let mt57a_rt_fin: FinMessage = parse_fin(mt57a_rt_wire)?
+    assert mt57a_rt_fin.block4.first_field("57A") == .Some("COBADEFFXXX")
+    assert parse_mt103(mt57a_rt_wire)? == mt57a
+    let pacs57a: Mt103ToPacs008 = mt103_to_pacs008(mt57a)?
+    assert pacs57a.creditor_bic == "COBADEFFXXX"
+
+    // :57A: with BIC8 and precedence over :59A:
+    let mt57a_bic8: Mt103 = parse_mt103("${b12}{4:\r\n:20:PAY57A002\r\n:23B:CRED\r\n:32A:261229EUR100,00\r\n:50K:ACME\r\n:57A:COBADEFF\r\n:59A:BARCGB22\r\n:71A:OUR\r\n-}")?
+    assert mt57a_bic8.account_with_institution == .Some("COBADEFF")
+    assert mt103_to_pacs008(mt57a_bic8)?.creditor_bic == "COBADEFF"
+    assert parse_mt103(serialize_mt103(mt57a_bic8)?)? == mt57a_bic8
+
+    // Duplicate :57A: and invalid :57A: (bad BIC / multi-line) rejected cleanly
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229EUR10,00\r\n:50K:A\r\n:57A:COBADEFFXXX\r\n:57A:BNPAFRPPXXX\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.DuplicateField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229EUR10,00\r\n:50K:A\r\n:57A:BADBIC\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidLtAddress)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229EUR10,00\r\n:50K:A\r\n:57A:/12345\r\nCOBADEFFXXX\r\n:59:B\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidLtAddress)
+    let bad_awi_mt: Mt103 = Mt103 {
+        block1: sample_block1(), block2: sample_block2_input("103"), block3: .None, block5: .None,
+        transaction_ref: "R1", bank_operation_code: BankOperationCode.Cred, value_date: "261229",
+        settlement_amount: CurrencyAmount { currency: "EUR", amount_minor: 100, minor_exponent: 2u8 },
+        instructed_amount: .None,
+        ordering_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["A"] },
+        account_with_institution: .Some("NOTABIC"),
+        beneficiary_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["B"] },
+        remittance_info: .None, charge_details: ChargeDetails.Sha,
+    }
+    assert (try build_mt103(bad_awi_mt)) == .Err(Error.InvalidLtAddress)
+    assert (try mt103_to_pacs008(bad_awi_mt)) == .Err(Error.InvalidLtAddress)
+
+    // 2. Unhandled MT103 routing/charge/regulatory tags fail closed with Error.UnsupportedField
+    let unsupported_mt103_tags: Vec<str> = [
+        ":56A:BNPAFRPPXXX",
+        ":57D:SOME BANK\r\nFRANKFURT",
+        ":52A:CHASUS33XXX",
+        ":53A:DEUTDEFFXXX",
+        ":54A:COBADEFFXXX",
+        ":71F:EUR10,00",
+        ":71G:EUR5,00",
+        ":72:/REC/INFO",
+        ":77B:/ORDERRES/US",
+        ":36:1,085",
+    ]
+    for extra in unsupported_mt103_tags {
+        let w: str = "${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229EUR10,00\r\n:50K:ALICE\r\n${extra}\r\n:59:BOB\r\n:71A:SHA\r\n-}"
+        assert (try parse_mt103(w)) == .Err(Error.UnsupportedField)
+    }
+
+    // Unhandled MT940 tag (e.g. :64: closing available balance) fails closed with Error.UnsupportedField
+    let mt940_extra: str = "{1:F01CHASUS33AXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\r\n:20:S1\r\n:25:ACC1\r\n:28C:1\r\n:60F:C261228USD100,00\r\n:62F:C261229USD100,00\r\n:64:C261229USD100,00\r\n-}"
+    assert (try parse_mt940(mt940_extra)) == .Err(Error.UnsupportedField)
+
+    // 3. :59F: (and :50F:) optional leading '/' account line
+    let mt59f_no_acc_wire: str = "${b12}{4:\r\n:20:PAY59F01\r\n:23B:CRED\r\n:32A:261229GBP250,00\r\n:50F:1/ALICE TREASURY\r\n3/US/NEW YORK\r\n:59F:1/JOHN SMITH\r\n2/HIGH STREET\r\n3/GB/LONDON\r\n:71A:SHA\r\n-}"
+    let mt59f_no_acc: Mt103 = parse_mt103(mt59f_no_acc_wire)?
+    assert mt59f_no_acc.ordering_customer.account == .None
+    assert mt59f_no_acc.ordering_customer.primary_name() == .Some("ALICE TREASURY")
+    assert mt59f_no_acc.beneficiary_customer.account == .None
+    assert mt59f_no_acc.beneficiary_customer.lines == ["1/JOHN SMITH", "2/HIGH STREET", "3/GB/LONDON"]
+    assert mt59f_no_acc.beneficiary_customer.primary_name() == .Some("JOHN SMITH")
+    assert mt103_to_pacs008(mt59f_no_acc)?.creditor_name == .Some("JOHN SMITH")
+    assert mt103_to_pacs008(mt59f_no_acc)?.debtor_name == .Some("ALICE TREASURY")
+    assert parse_mt103(serialize_mt103(mt59f_no_acc)?)? == mt59f_no_acc
+
+    // :59F: WITH leading '/' account line parses both account and name
+    let mt59f_with_acc_wire: str = "${b12}{4:\r\n:20:PAY59F02\r\n:23B:CRED\r\n:32A:261229EUR250,00\r\n:50K:ALICE\r\n:59F:/DE89370400440532013000\r\n1/JOHN SMITH\r\n:71A:SHA\r\n-}"
+    let mt59f_with_acc: Mt103 = parse_mt103(mt59f_with_acc_wire)?
+    assert mt59f_with_acc.beneficiary_customer.account == .Some("DE89370400440532013000")
+    assert mt59f_with_acc.beneficiary_customer.lines == ["1/JOHN SMITH"]
+    assert mt59f_with_acc.beneficiary_customer.primary_name() == .Some("JOHN SMITH")
+    assert mt103_to_pacs008(mt59f_with_acc)?.creditor_name == .Some("JOHN SMITH")
+    assert parse_mt103(serialize_mt103(mt59f_with_acc)?)? == mt59f_with_acc
+
+    // :59F:/:50F: invalid account line (bare '/' or unnumbered non-account line or >4 structured lines)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229EUR10,00\r\n:50F:/\r\n1/ALICE\r\n:59:BOB\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229EUR10,00\r\n:50K:ALICE\r\n:59F:BADLINE\r\n1/JOHN SMITH\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+    assert (try parse_mt103("${b12}{4:\r\n:20:R1\r\n:23B:CRED\r\n:32A:261229EUR10,00\r\n:50K:ALICE\r\n:59F:1/A\r\n2/B\r\n3/C\r\n4/D\r\n5/E\r\n:71A:SHA\r\n-}")) == .Err(Error.InvalidField)
+
+    // 4. SWIFT 15d 15-character cap in MT103 :32A: roundtrip & rejection
+    let mt_15d_ok_wire: str = "${b12}{4:\r\n:20:PAY15D01\r\n:23B:CRED\r\n:32A:261229EUR1000000000000,\r\n:50K:ALICE\r\n:59:BOB\r\n:71A:SHA\r\n-}"
+    let mt_15d_ok: Mt103 = parse_mt103(mt_15d_ok_wire)?
+    assert mt_15d_ok.settlement_amount.amount_minor == 100_000_000_000_000
+    let rt_15d_wire: Vec<u8> = serialize_mt103(mt_15d_ok)?
+    let rt_15d_fin: FinMessage = parse_fin(rt_15d_wire)?
+    assert rt_15d_fin.block4.first_field("32A") == .Some("261229EUR1000000000000,")
+    assert parse_mt103(rt_15d_wire)? == mt_15d_ok
+
+    // 16-char amount 1000000000000,25 fails cleanly on BOTH parse and format/build
+    let mt_15d_bad_wire: str = "${b12}{4:\r\n:20:PAY15D02\r\n:23B:CRED\r\n:32A:261229EUR1000000000000,25\r\n:50K:ALICE\r\n:59:BOB\r\n:71A:SHA\r\n-}"
+    assert (try parse_mt103(mt_15d_bad_wire)) == .Err(Error.InvalidAmount)
+    let mt_15d_bad: Mt103 = Mt103 {
+        block1: sample_block1(), block2: sample_block2_input("103"), block3: .None, block5: .None,
+        transaction_ref: "PAY15D02", bank_operation_code: BankOperationCode.Cred, value_date: "261229",
+        settlement_amount: CurrencyAmount { currency: "EUR", amount_minor: 100_000_000_000_025, minor_exponent: 2u8 },
+        instructed_amount: .None,
+        ordering_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["ALICE"] },
+        account_with_institution: .None,
+        beneficiary_customer: Party { option: PartyOption.OptionK, account: .None, bic: .None, lines: ["BOB"] },
+        remittance_info: .None, charge_details: ChargeDetails.Sha,
+    }
+    assert (try build_mt103(mt_15d_bad)) == .Err(Error.InvalidAmount)
+}
+
+// =============================================================================
+// 8. Seeded Structure-Aware & Random Fuzz Test
 // =============================================================================
 
 test "seeded fuzz: MT103/MT940 roundtrips, wire mutations, truncations, and random bytes never trap" (seed: u64, mut t: std.Tape) {
@@ -1215,11 +1386,12 @@ test "seeded fuzz: MT103/MT940 roundtrips, wire mutations, truncations, and rand
                     bic: .None,
                     lines: ["FUZZ SENDER LLC"],
                 },
+                account_with_institution: if t.pick(2) == 1 { .Some("COBADEFFXXX") } else { .None },
                 beneficiary_customer: Party {
-                    option: PartyOption.OptionK,
-                    account: .Some("DE00998877"),
+                    option: if t.pick(2) == 1 { PartyOption.OptionF } else { PartyOption.OptionK },
+                    account: if t.pick(2) == 1 { .Some("DE00998877") } else { .None },
                     bic: .None,
-                    lines: ["FUZZ BENEFICIARY AG"],
+                    lines: ["1/FUZZ BENEFICIARY AG"],
                 },
                 remittance_info: if t.pick(2) == 1 { .Some("LINE A\nLINE B") } else { .None },
                 charge_details: chg,

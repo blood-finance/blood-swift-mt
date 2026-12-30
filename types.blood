@@ -15,6 +15,9 @@ pub const MAX_BLOCK5_TAGS: u64 = 32
 /// Maximum permitted decimal minor-unit exponent (`10^6`).
 pub const MAX_DECIMAL_EXPONENT: u8 = 6u8
 
+/// Maximum permitted character length of a SWIFT `15d` comma-decimal amount (including `,`).
+pub const MAX_SWIFT_AMOUNT_LEN: u64 = 15
+
 /// Recoverable SWIFT FIN framing, field, amount, message, and conservation errors.
 @derive(Copy, Eq, Show)
 pub enum Error {
@@ -36,6 +39,7 @@ pub enum Error {
     MissingRequiredField
     DuplicateField
     InvalidField
+    UnsupportedField
     UnsupportedMessageType
     BalanceMismatch
     Overflow
@@ -384,6 +388,7 @@ pub struct Mt103 {
     pub settlement_amount: CurrencyAmount
     pub instructed_amount: Option<CurrencyAmount>
     pub ordering_customer: Party
+    pub account_with_institution: Option<str>
     pub beneficiary_customer: Party
     pub remittance_info: Option<str>
     pub charge_details: ChargeDetails

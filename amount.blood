@@ -50,19 +50,21 @@ pub fn currency_exponent(ccy: str) -> u8 fails { Error } {
     }
 }
 
-/// Parses a SWIFT comma-decimal amount string (e.g. `"1234,50"`, `"1000,"`, `"0,05"`)
+/// Parses a SWIFT `15d` comma-decimal amount string (e.g. `"1234,50"`, `"1000,"`, `"0,05"`)
 /// with an explicit minor-unit exponent (`0..=6`) into exact `u64` minor units.
 ///
-/// Rejects `.`, missing `,`, empty integer part, leading/trailing spaces, signs,
-/// excess fractional digits beyond `minor_exponent`, and `u64` overflow.
+/// Enforces SWIFT's 15-character `15d` limit (`len <= 15`) and rejects `.`, missing `,`,
+/// empty integer part, leading/trailing spaces, signs, excess fractional digits beyond
+/// `minor_exponent`, and `u64` overflow.
 pub fn parse_swift_amount(text: str, minor_exponent: u8) -> u64 fails { Error } {
     let b: [u8] = text
     parse_swift_amount_bytes(b, minor_exponent)?
 }
 
-/// Parses a SWIFT comma-decimal byte slice with explicit `minor_exponent` into exact `u64` minor units.
+/// Parses a SWIFT `15d` comma-decimal byte slice (`len <= 15`) with explicit `minor_exponent`
+/// into exact `u64` minor units.
 pub fn parse_swift_amount_bytes(b: [u8], minor_exponent: u8) -> u64 fails { Error } {
-    if minor_exponent > MAX_DECIMAL_EXPONENT || b.len() < 2 {
+    if minor_exponent > MAX_DECIMAL_EXPONENT || b.len() < 2 || b.len() > MAX_SWIFT_AMOUNT_LEN {
         fail Error.InvalidAmount
     }
     let val: u64 = 0
@@ -86,8 +88,7 @@ pub fn parse_swift_amount_bytes(b: [u8], minor_exponent: u8) -> u64 fails { Erro
             } else {
                 int_digits += 1
             }
-            let mul: u64 = val.checked_mul(10) catch { _ => fail Error.Overflow }
-            val = mul.checked_add((ch - '0').to_u64()) catch { _ => fail Error.Overflow }
+            val = val * 10 + (ch - '0').to_u64()
         } else {
             fail Error.InvalidAmount
         }
@@ -104,8 +105,13 @@ pub fn parse_swift_amount_bytes(b: [u8], minor_exponent: u8) -> u64 fails { Erro
     val
 }
 
-/// Writes an exact integer minor-unit amount in canonical SWIFT comma-decimal notation
+/// Writes an exact integer minor-unit amount in canonical SWIFT `15d` comma-decimal notation
 /// (e.g. `123450` with exp `2` → `"1234,50"`, `10000` with exp `0` → `"10000,"`).
+///
+/// Enforces SWIFT's 15-character `15d` limit: when the full padded fractional representation
+/// would exceed 15 characters, trims trailing fractional zeros (keeping the mandatory `,`,
+/// e.g. `1000000000000,`). Fails with `Error.InvalidAmount` if the shortest exact
+/// representation still exceeds 15 characters (e.g. `1000000000000,25`).
 pub fn write_swift_amount(mut out: std.bytes.Bytes, amount_minor: u64, minor_exponent: u8) fails { Error } {
     if minor_exponent > MAX_DECIMAL_EXPONENT {
         fail Error.InvalidAmount
@@ -126,6 +132,9 @@ pub fn write_swift_amount(mut out: std.bytes.Bytes, amount_minor: u64, minor_exp
 
     let exp: u64 = minor_exponent.to_u64()
     if exp == 0 {
+        if count + 1 > MAX_SWIFT_AMOUNT_LEN {
+            fail Error.InvalidAmount
+        }
         for i in 0..count {
             out.push_byte(digits[count - 1 - i])
         }
@@ -142,11 +151,20 @@ pub fn write_swift_amount(mut out: std.bytes.Bytes, amount_minor: u64, minor_exp
         }
     } else {
         let int_len: u64 = count - exp
+        let frac_len: u64 = exp
+        if int_len + 1 + frac_len > MAX_SWIFT_AMOUNT_LEN {
+            while frac_len > 0 && digits[exp - frac_len] == '0' {
+                frac_len -= 1
+            }
+            if int_len + 1 + frac_len > MAX_SWIFT_AMOUNT_LEN {
+                fail Error.InvalidAmount
+            }
+        }
         for i in 0..int_len {
             out.push_byte(digits[count - 1 - i])
         }
         out.push_byte(',')
-        for j in 0..exp {
+        for j in 0..frac_len {
             out.push_byte(digits[exp - 1 - j])
         }
     }
