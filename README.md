@@ -1,8 +1,8 @@
 # `blood-swift-mt`
 
-> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Implements a strict **SWIFT FIN** envelope parser/serializer (Blocks 1–5), exact zero-float comma-decimal amount codec, typed **MT103**, **MT940**, and **MT950** codecs with 128-bit balance conservation, and a deterministic **MT103 → ISO 20022 `pacs.008`** CBPR+ field projection. Not audited for production interbank payment or treasury systems.
+**A zero-capability (`caps: []`), zero-float SWIFT FIN message parser, builder, validator, and deterministic MT103 → ISO 20022 `pacs.008` mapper written in [Blood](https://github.com/anomalyco/blood).**
 
-**`blood-swift-mt`** is a zero-capability (`caps: []`), zero-float SWIFT FIN message parser, builder, validator, and deterministic MT103 → `pacs.008` mapper written in [Blood](https://github.com/anomalyco/blood).
+> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Implements a strict **SWIFT FIN** envelope parser/serializer (Blocks 1–5), exact zero-float comma-decimal amount codec, typed **MT103**, **MT940**, and **MT950** codecs with 128-bit balance conservation, and a deterministic **MT103 → ISO 20022 `pacs.008`** CBPR+ field projection. Not audited for production interbank payment or treasury systems.
 
 ## Verification & Performance Scorecard
 
@@ -48,6 +48,8 @@ pub fn map_mt103_sample() -> blood_swift_mt.Mt103ToPacs008 fails { blood_swift_m
     blood_swift_mt.mt103_to_pacs008(mt)?
 }
 ```
+
+> Star `blood-swift-mt` to keep strict FIN Block 1–5 codecs, MT940 balance conservation, and MT103 → `pacs.008` CBPR+ mapping handy.
 
 ## Verification & Benchmarks
 
