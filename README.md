@@ -1,8 +1,31 @@
-# `blood-swift-mt`
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.svg" />
+    <img src="assets/banner-dark.svg" alt="blood-swift-mt — SWIFT FIN Blocks 1-5, MT103/MT940/MT950 codecs & CBPR+ pacs.008 mapping" width="100%" />
+  </picture>
+</div>
 
-**A zero-capability (`caps: []`), zero-float SWIFT FIN message parser, builder, validator, and deterministic MT103 → ISO 20022 `pacs.008` mapper written in [Blood](https://github.com/anomalyco/blood).**
+<p align="center">
+  <strong>SWIFT FIN Blocks 1-5, MT103/MT940/MT950 codecs &amp; CBPR+ pacs.008 mapping.</strong>
+</p>
 
-> **Experimental / Pre-Alpha — Unaudited:** Built on pre-alpha `anomalyco/blood` (`v0.0.28`). Implements a strict **SWIFT FIN** envelope parser/serializer (Blocks 1–5), exact zero-float comma-decimal amount codec, typed **MT103**, **MT940**, and **MT950** codecs with 128-bit balance conservation, and a deterministic **MT103 → ISO 20022 `pacs.008`** CBPR+ field projection. Not audited for production interbank payment or treasury systems.
+<p align="center">
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.26-dc2626?style=flat-square" alt="Blood 0.0.26" /></a>
+  <img src="https://img.shields.io/badge/caps-none%20%5B%5D-dc2626?style=flat-square" alt="caps: []" />
+  <a href="https://github.com/jackrdye/blood-mutants"><img src="https://img.shields.io/badge/mutants-94.50%25-238636?style=flat-square" alt="Mutation kill rate 94.50%" /></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-1f6feb?style=flat-square" alt="MIT OR Apache-2.0" /></a>
+</p>
+
+<p align="center">
+  <a href="#verification--performance-scorecard">Scorecard</a> ·
+  <a href="#install">Quickstart</a> ·
+  <a href="#quick-example">Demo</a> ·
+  <a href="https://github.com/blood-finance">Blood Finance Org</a>
+</p>
+
+> [!WARNING]
+> **Pre-alpha / unaudited.** Built on pre-alpha `anomalyco/blood` (`v0.0.26`). Not audited and not intended for production real-money funds — use synthetic data only.
 
 ## Verification & Performance Scorecard
 
